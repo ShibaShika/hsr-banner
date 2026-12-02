@@ -717,7 +717,7 @@ thead tr:nth-last-child(1) th.preview-patch-col {
 table {
     border-collapse: separate;
     border-spacing: 0;
-    min-width: 100%;
+    width: max-content;
     text-align: center;
     font-size: 12px;
     background: var(--surface);
