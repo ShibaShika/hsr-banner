@@ -521,17 +521,20 @@ def parse_warp_list_tables(tables, parse_header_date):
         t = tables[t_idx]
         current_ver = None
         current_start_dt = None
+        current_end_dt = None
         is_collab = False
 
         for tr in t.find_all('tr'):
             th = tr.find('th', colspan='2')
             if th:
                 text = th.get_text(' ', strip=True)
-                m = re.search(r'Version\s+(\d+\.\d+)\s*:\s*([^–—\-\(]+)', text)
+                m = re.search(r'Version\s+(\d+\.\d+)\s*:\s*([^–—\-\(]+)(?:[–—\-]\s*([^\(]+))?', text)
                 if m:
                     current_ver = m.group(1)
                     start_str = m.group(2).replace('Since', '').strip()
                     current_start_dt = parse_header_date(start_str)
+                    end_str = m.group(3).strip() if m.group(3) else ''
+                    current_end_dt = parse_header_date(end_str) if end_str else None
                     is_collab = 'indefinite' in text.lower() or 'collaboration' in text.lower()
 
                     if current_ver and current_start_dt and not is_collab:
@@ -555,6 +558,8 @@ def parse_warp_list_tables(tables, parse_header_date):
                                 'start_dt': current_start_dt,
                                 'is_collab': is_collab
                             }
+                            if current_end_dt:
+                                record['end_dt'] = current_end_dt
                             if row_buff_type:
                                 record['buff_type'] = row_buff_type
                             warp_records.append(record)
@@ -596,6 +601,7 @@ def fetch_fandom_schedules_and_patches(session):
 
     # 計算各版本半期標籤（上/下/中）
     ver_phases = {}
+    ver_phase_entries = {}
     new_patches = []
     for ver in sorted(version_dates.keys(), key=lambda v: [int(x) for x in v.split('.')]):
         dts = sorted(list(version_dates[ver]))
@@ -608,9 +614,11 @@ def fetch_fandom_schedules_and_patches(session):
         else:
             phase_names = [f'期{i+1}' for i in range(len(dts))]
 
+        ver_phase_entries[ver] = []
         for dt, phase_name in zip(dts, phase_names):
             patch_name = f"{ver}{phase_name}"
             ver_phases[(ver, dt)] = patch_name
+            ver_phase_entries[ver].append((dt, patch_name))
             new_patches.append({
                 'patch': patch_name,
                 'date': dt.strftime('%y/%m/%d')
@@ -728,26 +736,35 @@ def fetch_fandom_schedules_and_patches(session):
 
         buff_type = r.get('buff_type') or page_to_buff.get(wp)
 
-        for char_name in char_list:
-            key = (char_name, run_name)
-            if key not in schedule_index:
-                sched = {
-                    'en_name': char_name,
-                    'run': run_name,
-                    'is_collab': is_collab_row,
-                    'patch_date': r['start_dt'].strftime('%y/%m/%d')
-                }
-                if is_collab_row and r.get('start_dt'):
-                    sched['collab_date'] = r['start_dt'].strftime('%Y/%m/%d')
-                if buff_type:
-                    sched['buff_type'] = buff_type
-                schedule_index[key] = sched
-                schedules.append(sched)
-            else:
-                if buff_type and not schedule_index[key].get('buff_type'):
-                    schedule_index[key]['buff_type'] = buff_type
-                if is_collab_row and r.get('start_dt') and not schedule_index[key].get('collab_date'):
-                    schedule_index[key]['collab_date'] = r['start_dt'].strftime('%Y/%m/%d')
+        # 支援全版本／跨半期卡池（如 4.6 真珠、4.7 星神★阿哈）：若結束日明顯超過同版本後續半期起始日（>= 2 天），自動一併涵蓋
+        covered_phases = [(run_name, r['start_dt'])]
+        end_dt = r.get('end_dt')
+        if not is_collab_row and end_dt and r.get('start_dt'):
+            for other_dt, other_patch in ver_phase_entries.get(r['version'], []):
+                if other_dt > r['start_dt'] and (end_dt - other_dt).days >= 2:
+                    covered_phases.append((other_patch, other_dt))
+
+        for target_run, target_dt in covered_phases:
+            for char_name in char_list:
+                key = (char_name, target_run)
+                if key not in schedule_index:
+                    sched = {
+                        'en_name': char_name,
+                        'run': target_run,
+                        'is_collab': is_collab_row,
+                        'patch_date': target_dt.strftime('%y/%m/%d')
+                    }
+                    if is_collab_row and r.get('start_dt'):
+                        sched['collab_date'] = r['start_dt'].strftime('%Y/%m/%d')
+                    if buff_type:
+                        sched['buff_type'] = buff_type
+                    schedule_index[key] = sched
+                    schedules.append(sched)
+                else:
+                    if buff_type and not schedule_index[key].get('buff_type'):
+                        schedule_index[key]['buff_type'] = buff_type
+                    if is_collab_row and r.get('start_dt') and not schedule_index[key].get('collab_date'):
+                        schedule_index[key]['collab_date'] = r['start_dt'].strftime('%Y/%m/%d')
 
     _WARP_POOL_SESSION_CACHE[id(session)] = {
         'pool_snapshots': pool_snapshots,
@@ -791,9 +808,10 @@ def _parse_upcoming_characters(session, next_p, existing_schedules):
         }, timeout=REQUEST_TIMEOUT).json()
         up_titles = [m['title'] for m in up_res.get('query', {}).get('categorymembers', [])]
 
-        existing_names = {s.get('en_name') for s in existing_schedules}
+        existing_names = {s.get('en_name') for s in (existing_schedules or []) if s.get('en_name')}
+        existing_sanitized = {sanitize_name(name) for name in existing_names}
         for title in up_titles:
-            if title in existing_names:
+            if title in existing_names or sanitize_name(title) in existing_sanitized:
                 continue
             schedules.append({
                 'en_name': title,
@@ -862,7 +880,7 @@ def _parse_collaboration_events(session, max_ver):
         print(f"  ⚠️ 探測聯動情報時發生微小異常: {e}")
     return schedules, max_ver
 
-def fetch_fandom_upcoming_characters_and_patches(session, base_patch, base_date):
+def fetch_fandom_upcoming_characters_and_patches(session, base_patch, base_date, official_schedules=None):
     """
     🔮 全自動探測 Fandom Wiki 官方前瞻預告與未來合作角色。
     零字典設計：所有名稱、命途、屬性皆直接由 Wiki 原生 Wikitext 動態提取。
@@ -893,9 +911,10 @@ def fetch_fandom_upcoming_characters_and_patches(session, base_patch, base_date)
     collab_schedules, max_ver = _parse_collaboration_events(session, max_ver)
     upcoming_schedules.extend(collab_schedules)
 
-    # 2. 探測官方前瞻角色 (Category:Upcoming Characters)
+    # 2. 探測官方前瞻角色 (Category:Upcoming Characters)，排除已存在於正式 Warp/List 或聯動清單的角色
     next_p, next_d = get_next_patch_and_date(base_patch, base_date)
-    new_upcoming = _parse_upcoming_characters(session, next_p, upcoming_schedules)
+    known_for_upcoming = list(upcoming_schedules) + list(official_schedules or [])
+    new_upcoming = _parse_upcoming_characters(session, next_p, known_for_upcoming)
     upcoming_schedules.extend(new_upcoming)
 
     # 3. 依最大版本號自動推算補齊所有預覽版本節點
@@ -2490,7 +2509,10 @@ def _merge_characters(original_chars, all_incoming_schedules, session):
             elif not matched_char.get('isCollab'):
                 if 'runs' not in matched_char or not isinstance(matched_char['runs'], list):
                     matched_char['runs'] = []
-                if was_originally_preview and id(matched_char) not in reset_preview_char_ids:
+                # 防護：禁止將 is_preview=True 的前瞻猜測期別追加到已正式實裝（非預覽）的角色身上
+                if is_preview and not matched_char.get('isPreview'):
+                    pass
+                elif was_originally_preview and id(matched_char) not in reset_preview_char_ids:
                     old_runs = list(matched_char['runs'])
                     matched_char['runs'] = [run]
                     reset_preview_char_ids.add(id(matched_char))
@@ -2775,7 +2797,9 @@ def execute_auto_update():
     base_patch = wiki_patches[-1]['patch'] if wiki_patches else (original_patches[-1]['patch'] if original_patches else '4.6下')
     base_date = wiki_patches[-1]['date'] if wiki_patches else (original_patches[-1]['date'] if original_patches else '26/10/21')
 
-    upcoming_schedules, upcoming_patches = fetch_fandom_upcoming_characters_and_patches(session, base_patch, base_date)
+    upcoming_schedules, upcoming_patches = fetch_fandom_upcoming_characters_and_patches(
+        session, base_patch, base_date, official_schedules=schedules
+    )
 
     # 合併版本清單（優先保留正式版本資訊）
     all_incoming_patches = list(wiki_patches)
@@ -2785,9 +2809,12 @@ def execute_auto_update():
             all_incoming_patches.append(p)
             known_patch_names.add(p['patch'])
 
-    # 合併角色排程
+    # 合併角色排程（若角色已進入正式 Warp/List 排程，忽略同輪殘留的 is_preview 前瞻猜測）
     all_incoming_schedules = list(schedules)
+    official_sanitized_names = {sanitize_name(x['en_name']) for x in schedules if x.get('en_name')}
     for s in upcoming_schedules:
+        if s.get('is_preview') and sanitize_name(s.get('en_name', '')) in official_sanitized_names:
+            continue
         if not any(x['en_name'] == s['en_name'] and x['run'] == s['run'] for x in all_incoming_schedules):
             all_incoming_schedules.append(s)
 

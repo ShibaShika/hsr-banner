@@ -1,5 +1,5 @@
-// 更新日期: 2026/11/12
-const LAST_UPDATED = "2026/11/12";
+// 更新日期: 2026/12/02
+const LAST_UPDATED = "2026/12/02";
 
 const RAW_CHARACTERS = [
     {
@@ -780,7 +780,7 @@ const RAW_CHARACTERS = [
         avatar: "",
         runs: [
             "4.7上",
-            "4.8上"
+            "4.7下"
         ]
     },
     {

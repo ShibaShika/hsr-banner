@@ -11,6 +11,7 @@ from update_gist import (
     parse_local_js_array,
     execute_auto_update,
     fetch_fandom_schedules_and_patches,
+    fetch_fandom_upcoming_characters_and_patches,
     serialize_js_file,
     contains_cjk,
     _format_summary_text,
@@ -1582,6 +1583,100 @@ class TestAcquisitionAutomation(unittest.TestCase):
         self.assertEqual(audit['dynamic_acquisition_types'], ['星穹秘藏'])
         self.assertEqual(audit['introduced_acquisition_types'], ['星穹秘藏'])
         self.assertIn('新取得方式：星穹秘藏', _build_dynamic_tags_log(audit))
+
+
+class TestMultiPhaseAndUpcomingGuard(unittest.TestCase):
+    def test_full_version_banner_covers_both_phases_without_leaking_normal_banner(self):
+        warp_list_html = """
+        <table>
+            <tr><th colspan="2">Version 4.7 : December 02, 2026 — December 22, 2026</th></tr>
+            <tr><td>Character</td><td><a title="Indelible Coterie/2026-12-02">Acheron</a></td></tr>
+            <tr><th colspan="2">Version 4.7 : November 11, 2026 — December 22, 2026</th></tr>
+            <tr><td>Character</td><td><a title="A Comedy of Stars/2026-11-11">Aeon ★ Aha</a></td></tr>
+            <tr><th colspan="2">Version 4.7 : November 11, 2026 — December 02, 2026</th></tr>
+            <tr><td>Character</td><td><a title="Indelible Coterie/2026-11-11">Yao Guang</a></td></tr>
+        </table>
+        """
+
+        mock_session = MagicMock()
+
+        def fake_get(url, params=None, timeout=None):
+            resp = MagicMock()
+            if params.get('action') == 'parse' and params.get('page') == 'Warp/List':
+                resp.json.return_value = {'parse': {'text': {'*': warp_list_html}}}
+            elif params.get('action') == 'query' and params.get('prop') == 'revisions':
+                resp.json.return_value = {
+                    'query': {
+                        'pages': {
+                            '1': {'title': 'A Comedy of Stars/2026-11-11', 'revisions': [{'slots': {'main': {'*': '|character_5_F = Aeon ★ Aha'}}}]},
+                            '2': {'title': 'Indelible Coterie/2026-11-11', 'revisions': [{'slots': {'main': {'*': '|character_5_F = Yao Guang'}}}]},
+                            '3': {'title': 'Indelible Coterie/2026-12-02', 'revisions': [{'slots': {'main': {'*': '|character_5_F = Acheron'}}}]},
+                        }
+                    }
+                }
+            else:
+                resp.json.return_value = {}
+            return resp
+
+        mock_session.get.side_effect = fake_get
+        schedules, patches = fetch_fandom_schedules_and_patches(mock_session)
+
+        self.assertEqual([p['patch'] for p in patches], ['4.7上', '4.7下'])
+        pairs = {(s['en_name'], s['run']) for s in schedules}
+        self.assertIn(('Aeon ★ Aha', '4.7上'), pairs)
+        self.assertIn(('Aeon ★ Aha', '4.7下'), pairs)
+        self.assertIn(('Yao Guang', '4.7上'), pairs)
+        self.assertNotIn(('Yao Guang', '4.7下'), pairs)
+        self.assertIn(('Acheron', '4.7下'), pairs)
+
+    def test_upcoming_excludes_already_official_characters(self):
+        mock_session = MagicMock()
+
+        def fake_get(url, params=None, timeout=None):
+            resp = MagicMock()
+            if params.get('cmtitle') == 'Category:Collaboration Events':
+                resp.json.return_value = {'query': {'categorymembers': []}}
+            elif params.get('cmtitle') == 'Category:Upcoming Characters':
+                resp.json.return_value = {
+                    'query': {
+                        'categorymembers': [
+                            {'title': 'Aeon ★ Aha'},
+                            {'title': 'Astra Yao'},
+                        ]
+                    }
+                }
+            else:
+                resp.json.return_value = {}
+            return resp
+
+        mock_session.get.side_effect = fake_get
+        official_schedules = [{'en_name': 'Aeon★Aha', 'run': '4.7上', 'is_collab': False}]
+        upcoming, gen_patches = fetch_fandom_upcoming_characters_and_patches(
+            mock_session, '4.7下', '26/12/02', official_schedules=official_schedules
+        )
+
+        self.assertEqual([s['en_name'] for s in upcoming], ['Astra Yao'])
+        self.assertEqual(upcoming[0]['run'], '4.8上')
+        self.assertTrue(any(p['patch'] == '4.8上' for p in gen_patches))
+
+    @patch('update_gist.fetch_starrailres_data')
+    def test_merge_blocks_preview_schedule_polluting_released_character(self, mock_starrailres):
+        mock_starrailres.return_value = (
+            {'1511': {'name': 'Aeon ★ Aha', 'path': 'Elation', 'element': 'Quantum'}},
+            {'1511': {'name': '星神★阿哈', 'path': 'Elation', 'element': 'Quantum'}},
+        )
+        original_chars = [
+            {'cid': '1511', 'name': '星神★阿哈', 'path': '歡愉', 'elem': '量子', 'avatar': '', 'runs': ['4.7上'], 'isPreview': True}
+        ]
+        incoming = [
+            {'en_name': 'Aeon ★ Aha', 'run': '4.7上', 'is_collab': False, 'is_preview': False},
+            {'en_name': 'Aeon ★ Aha', 'run': '4.7下', 'is_collab': False, 'is_preview': False},
+            {'en_name': 'Aeon ★ Aha', 'run': '4.8上', 'is_collab': False, 'is_preview': True},
+        ]
+        merged, _, _, _ = _merge_characters(original_chars, incoming, MagicMock())
+        self.assertEqual(len(merged), 1)
+        self.assertNotIn('isPreview', merged[0])
+        self.assertEqual(merged[0]['runs'], ['4.7上', '4.7下'])
 
 
 if __name__ == '__main__':
