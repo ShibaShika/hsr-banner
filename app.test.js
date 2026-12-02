@@ -57,7 +57,16 @@ const {
     getCharacterTerms,
     getCharacterTypes,
     getAcquisitionMeta,
-    collectAcquisitionTypes
+    collectAcquisitionTypes,
+    getPatchEra,
+    collectPatchEras,
+    getDefaultExpandedEraCount,
+    getDefaultCollapsedEras,
+    buildDisplayColumns,
+    summarizeEraForCharacter,
+    projectHistoryToDisplayColumns,
+    toggleEraCollapse,
+    toggleAllErasCollapse
 } = require('./js/app');
 const typesRegistry = require('./js/types');
 
@@ -1945,6 +1954,171 @@ describe('app.js pure functions', () => {
             expect(popHtml).toContain('星緣相邀');
             expect(popHtml).toContain('聚靈鑄星');
             expect(popHtml).toContain('popover-tag-type');
+        });
+    });
+
+    describe('方案 A：大版本紀元群組折疊與摘要欄 (Era Collapse & Summary)', () => {
+        const samplePatches = [
+            { patch: '1.0上', date: '23/04/26' },
+            { patch: '1.4下', date: '23/10/27' },
+            { patch: '2.0上', date: '24/02/06' },
+            { patch: '2.4下', date: '24/08/21' },
+            { patch: '3.0上', date: '25/01/15' },
+            { patch: '3.4上', date: '25/07/02' },
+            { patch: '4.0上', date: '26/02/18' },
+            { patch: '4.1上', date: '26/04/01', isPreview: true }
+        ];
+
+        const sampleChars = [
+            { name: '希兒', path: '巡獵', elem: '量子', runs: ['1.0上', '1.4下', '2.0上', '2.4下'], buffs: ['2.4下'] },
+            { name: '流螢', path: '毀滅', elem: '火', runs: ['2.0上'], term: { type: 'shop', patch: '3.0上' } },
+            { name: 'Saber', path: '毀滅', elem: '風', runs: [], isCollab: '3.4上', collabDate: '25/07/11' }
+        ];
+
+        beforeEach(() => {
+            localStorage.clear();
+            window.history.replaceState(null, '', '/');
+            global.PATCH_DATA = samplePatches;
+            global.RAW_CHARACTERS = sampleChars;
+            document.body.innerHTML = `
+                <button type="button" id="toggle-all-eras-btn">⊞ 全部展開</button>
+                <div id="version-items-container"></div>
+                <div id="path-items-container"></div>
+                <div id="elem-items-container"></div>
+                <div id="type-items-container"></div>
+                <div id="buff-mode-container"></div>
+                <input id="char-search-input" value="">
+                <table id="tracker"></table>
+            `;
+        });
+
+        afterEach(() => {
+            localStorage.clear();
+            window.history.replaceState(null, '', '/');
+            document.body.innerHTML = '';
+            delete global.PATCH_DATA;
+            delete global.RAW_CHARACTERS;
+        });
+
+        it('智慧門檻預設展開：最新紀元未滿 6 期時展開最新 2 個大版本，滿 6 期後僅展開最新 1 個大版本', () => {
+            expect(getPatchEra('1.0上')).toBe('1.x');
+            expect(getPatchEra('4.2中')).toBe('4.x');
+            expect(collectPatchEras(samplePatches)).toEqual(['1.x', '2.x', '3.x', '4.x']);
+            // samplePatches 中 4.x 只有 2 期 (< 6)，應自動展開 2 個紀元（3.x、4.x），折疊 1.x、2.x
+            expect(getDefaultExpandedEraCount(samplePatches)).toBe(2);
+            expect(getDefaultCollapsedEras(samplePatches)).toEqual(['1.x', '2.x']);
+            expect(getDefaultCollapsedEras(samplePatches.slice(0, 4))).toEqual([]);
+
+            // 當最新紀元 4.x 累積滿 6 期 (>= 6) 時，自動改為僅展開最新 1 個紀元（4.x），折疊 1.x、2.x、3.x
+            const maturePatches = [
+                ...samplePatches.slice(0, 6),
+                { patch: '4.0上', date: '26/02/18' },
+                { patch: '4.0下', date: '26/03/11' },
+                { patch: '4.1上', date: '26/04/01' },
+                { patch: '4.1下', date: '26/04/22' },
+                { patch: '4.2上', date: '26/05/13' },
+                { patch: '4.2下', date: '26/06/03' }
+            ];
+            expect(getDefaultExpandedEraCount(maturePatches)).toBe(1);
+            expect(getDefaultCollapsedEras(maturePatches)).toEqual(['1.x', '2.x', '3.x']);
+        });
+
+        it('正確彙整折疊紀元的精簡摘要（首／首+1／×2／特殊取得／聯動／等待／未實裝與強化標記）', () => {
+            const patchesList = samplePatches.map(p => p.patch);
+            const patchIndexMap = new Map(patchesList.map((p, i) => [p, i]));
+
+            const seeleHistory = buildCharacterHistory(sampleChars[0], patchesList, patchIndexMap);
+            const seeleEra1 = summarizeEraForCharacter(sampleChars[0], '1.x', samplePatches.slice(0, 2), seeleHistory, patchIndexMap, [{ patch: '2.4下', type: '礪爍新輝' }]);
+            expect(seeleEra1.label).toBe('首+1');
+            expect(seeleEra1.isActive).toBe(true);
+            expect(seeleEra1.tooltip).toContain('初登場：1.0上');
+            expect(seeleEra1.tooltip).toContain('復刻：1.4下');
+
+            const seeleEra2 = summarizeEraForCharacter(sampleChars[0], '2.x', samplePatches.slice(2, 4), seeleHistory, patchIndexMap, [{ patch: '2.4下', type: '礪爍新輝' }]);
+            expect(seeleEra2.label).toBe('×2');
+            expect(seeleEra2.buffTypes).toEqual(['礪爍新輝']);
+            expect(seeleEra2.tooltip).toContain('角色強化');
+
+            const seeleEra3 = summarizeEraForCharacter(sampleChars[0], '3.x', samplePatches.slice(4, 6), seeleHistory, patchIndexMap, []);
+            expect(seeleEra3.label).toBe('—');
+            expect(seeleEra3.isActive).toBe(true);
+
+            const fireflyHistory = buildCharacterHistory(sampleChars[1], patchesList, patchIndexMap);
+            const fireflyEra1 = summarizeEraForCharacter(sampleChars[1], '1.x', samplePatches.slice(0, 2), fireflyHistory, patchIndexMap, []);
+            expect(fireflyEra1.label).toBe('-');
+            expect(fireflyEra1.isActive).toBe(false);
+
+            const fireflyEra2 = summarizeEraForCharacter(sampleChars[1], '2.x', samplePatches.slice(2, 4), fireflyHistory, patchIndexMap, []);
+            expect(fireflyEra2.label).toBe('首');
+
+            const fireflyEra3 = summarizeEraForCharacter(sampleChars[1], '3.x', samplePatches.slice(4, 6), fireflyHistory, patchIndexMap, []);
+            expect(fireflyEra3.label).toBe('聚靈');
+            expect(fireflyEra3.cls).toContain('term-shop');
+
+            const saberHistory = buildCharacterHistory(sampleChars[2], patchesList, patchIndexMap);
+            const saberEra3 = summarizeEraForCharacter(sampleChars[2], '3.x', samplePatches.slice(4, 6), saberHistory, patchIndexMap, []);
+            expect(saberEra3.label).toBe('聯動');
+            expect(saberEra3.isActive).toBe(true);
+        });
+
+        it('跨折疊邊界時安全裁切 COLLAB_SPAN，不造成欄位數錯位', () => {
+            const patchesList = samplePatches.map(p => p.patch);
+            const patchIndexMap = new Map(patchesList.map((p, i) => [p, i]));
+            const displayPatchesDesc = [...samplePatches].reverse();
+            // 折疊 1.x、2.x；3.x 僅有 3.0上 在 3.4上 之前（1 格展開）
+            const layout = buildDisplayColumns(displayPatchesDesc, new Set(['1.x', '2.x']), '4.0上');
+            const saberHistory = buildCharacterHistory(sampleChars[2], patchesList, patchIndexMap);
+            const projected = projectHistoryToDisplayColumns(sampleChars[2], saberHistory, patchesList, patchIndexMap, layout.columns, false);
+
+            // 檢查所有非 HIDDEN 儲存格的 colspan 總和必須精準等於顯示欄數
+            const totalSpan = projected.reduce((sum, cell) => {
+                if (cell.status === 'HIDDEN') return sum;
+                if (cell.status === 'COLLAB_SPAN') return sum + cell.count;
+                return sum + 1;
+            }, 0);
+            expect(totalSpan).toBe(layout.columns.length);
+
+            const collabSpanCell = projected.find(c => c.status === 'COLLAB_SPAN');
+            expect(collabSpanCell).toBeDefined();
+            expect(collabSpanCell.count).toBe(1);
+        });
+
+        it('支援 DOM 點擊表頭折疊/展開、localStorage 記憶與 ?collapse= URL 參數雙向同步', () => {
+            restoreStateFromUrl('');
+            setupTableInteractions();
+
+            const table = document.getElementById('tracker');
+            // 預設展開 4.x、3.x，折疊 2.x、1.x
+            expect(table.querySelector('th.era-group-th[data-era="1.x"]').classList.contains('is-collapsed')).toBe(true);
+            expect(table.querySelector('th.era-group-th[data-era="2.x"]').classList.contains('is-collapsed')).toBe(true);
+            expect(table.querySelector('th.era-group-th[data-era="3.x"]').classList.contains('is-collapsed')).toBe(false);
+            expect(table.querySelector('th.era-group-th[data-era="4.x"]').classList.contains('is-collapsed')).toBe(false);
+
+            // 點擊 1.x 表頭按鈕展開 1.x
+            table.querySelector('.era-toggle-btn[data-era="1.x"]').click();
+            expect(table.querySelector('th.era-group-th[data-era="1.x"]').classList.contains('is-collapsed')).toBe(false);
+            expect(JSON.parse(localStorage.getItem('hsr_collapsed_eras'))).toEqual(['2.x']);
+            expect(window.location.search).toContain('collapse=2.x');
+
+            // 測試一鍵全部展開 -> collapse=none
+            toggleAllErasCollapse();
+            expect(table.querySelectorAll('th.era-group-th.is-collapsed').length).toBe(0);
+            expect(window.location.search).toContain('collapse=none');
+
+            // URL 參數 ?collapse=1.x,3.x 優先覆寫顯示（不破壞 localStorage）
+            restoreStateFromUrl('?collapse=1.x,3.x');
+            expect(table.querySelector('th.era-group-th[data-era="1.x"]').classList.contains('is-collapsed')).toBe(true);
+            expect(table.querySelector('th.era-group-th[data-era="2.x"]').classList.contains('is-collapsed')).toBe(false);
+            expect(table.querySelector('th.era-group-th[data-era="3.x"]').classList.contains('is-collapsed')).toBe(true);
+
+            // 驗證 buildUrlSearchParams 與 parseUrlState 契約
+            const parsedNone = parseUrlState('?collapse=none');
+            expect(parsedNone.collapsedEras).toEqual([]);
+            const qsDefaultOmitted = buildUrlSearchParams(
+                { selectedVersions: [], selectedPaths: [], selectedElems: [], selectedTypes: [], keyword: '', onlyBuffs: false },
+                { collapsedEras: ['1.x', '2.x'], defaultCollapsedEras: ['1.x', '2.x'] }
+            );
+            expect(qsDefaultOmitted).toBe('');
         });
     });
 });

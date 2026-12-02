@@ -586,6 +586,403 @@ let isRestoringUrl = false;
 let activePopoverCell = null;
 let isPopoverPinned = false;
 
+// 📦 方案 A：依大版本紀元（1.x / 2.x / 3.x / 4.x）群組折疊狀態
+// 智慧門檻制：最新紀元未滿 6 期（約 x.0～x.2）時自動展開最新 2 個紀元；滿 6 期後僅展開最新 1 個紀元
+const MIN_LATEST_ERA_PATCHES = 6;
+const COLLAPSED_ERAS_STORAGE_KEY = 'hsr_collapsed_eras';
+let collapsedErasState = null; // null = 依智慧門檻預設展開；Set<string> = 明確指定的折疊紀元集合
+
+function getPatchEra(patchStr) {
+    if (!patchStr) return '其他';
+    const match = String(patchStr).trim().match(/^(\d+)\./);
+    return match ? `${match[1]}.x` : '其他';
+}
+
+function collectPatchEras(patches) {
+    const seen = [];
+    (patches || []).forEach(p => {
+        const patchStr = typeof p === 'string' ? p : (p && p.patch);
+        const era = getPatchEra(patchStr);
+        if (era && !seen.includes(era)) {
+            seen.push(era);
+        }
+    });
+    return seen;
+}
+
+function getDefaultExpandedEraCount(patches, minLatestPatches = MIN_LATEST_ERA_PATCHES) {
+    const eras = collectPatchEras(patches);
+    if (eras.length <= 1) return eras.length;
+    const latestEra = eras[eras.length - 1];
+    let latestCount = 0;
+    (patches || []).forEach(p => {
+        const patchStr = typeof p === 'string' ? p : (p && p.patch);
+        if (getPatchEra(patchStr) === latestEra) {
+            latestCount++;
+        }
+    });
+    const threshold = Math.max(1, Number(minLatestPatches) || MIN_LATEST_ERA_PATCHES);
+    return latestCount < threshold ? 2 : 1;
+}
+
+function getDefaultCollapsedEras(patches, keepExpandedCount = null) {
+    const eras = collectPatchEras(patches);
+    const keep = (keepExpandedCount === null || keepExpandedCount === undefined)
+        ? getDefaultExpandedEraCount(patches)
+        : Math.max(0, Number(keepExpandedCount) || 0);
+    if (eras.length <= keep) return [];
+    return eras.slice(0, eras.length - keep);
+}
+
+function loadCollapsedErasFromStorage() {
+    try {
+        const raw = localStorage.getItem(COLLAPSED_ERAS_STORAGE_KEY);
+        if (raw === null) return null;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+            return new Set(parsed.map(s => String(s).trim()).filter(Boolean));
+        }
+    } catch (err) {
+        console.warn('讀取紀元折疊設定失敗:', err);
+    }
+    return null;
+}
+
+function saveCollapsedErasToStorage(eraSet) {
+    try {
+        const list = Array.from(eraSet || []);
+        localStorage.setItem(COLLAPSED_ERAS_STORAGE_KEY, JSON.stringify(list));
+    } catch (err) {
+        console.warn('儲存紀元折疊設定失敗:', err);
+    }
+}
+
+function getEffectiveCollapsedEraSet(activePatches) {
+    const validEras = new Set(collectPatchEras(activePatches));
+    if (collapsedErasState instanceof Set) {
+        return new Set(Array.from(collapsedErasState).filter(era => validEras.has(era)));
+    }
+    return new Set(getDefaultCollapsedEras(activePatches));
+}
+
+function areEraSetsEqual(setA, listOrSetB) {
+    const a = setA instanceof Set ? setA : new Set(setA || []);
+    const b = listOrSetB instanceof Set ? listOrSetB : new Set(listOrSetB || []);
+    if (a.size !== b.size) return false;
+    for (const item of a) {
+        if (!b.has(item)) return false;
+    }
+    return true;
+}
+
+function formatEraDateRange(eraPatches) {
+    if (!Array.isArray(eraPatches) || eraPatches.length === 0) return '';
+    // eraPatches 可能為降冪或升冪，取最舊與最新的 YY/MM 呈現範圍
+    const dates = eraPatches
+        .map(p => (p && p.date ? String(p.date).trim() : ''))
+        .filter(d => /^\d{2}\/\d{2}\/\d{2}$/.test(d));
+    if (dates.length === 0) return `${eraPatches.length}期`;
+    const sorted = [...dates].sort();
+    const firstYm = sorted[0].slice(0, 5);
+    const lastYm = sorted[sorted.length - 1].slice(0, 5);
+    return firstYm === lastYm ? firstYm : `${firstYm}<br>~${lastYm}`;
+}
+
+function buildDisplayColumns(displayPatches, collapsedEraSet, activePatchName) {
+    const collapsedSet = collapsedEraSet instanceof Set ? collapsedEraSet : new Set(collapsedEraSet || []);
+    const eraGroups = [];
+    const columns = [];
+
+    (displayPatches || []).forEach(patchObj => {
+        const era = getPatchEra(patchObj.patch);
+        let group = eraGroups.length > 0 && eraGroups[eraGroups.length - 1].era === era
+            ? eraGroups[eraGroups.length - 1]
+            : null;
+        if (!group) {
+            group = {
+                era,
+                patches: [],
+                isCollapsed: collapsedSet.has(era),
+                hasCurrent: false,
+                hasPreview: false,
+                colSpan: 0
+            };
+            eraGroups.push(group);
+        }
+        group.patches.push(patchObj);
+        if (patchObj.patch === activePatchName) group.hasCurrent = true;
+        if (patchObj.isPreview) group.hasPreview = true;
+    });
+
+    eraGroups.forEach(group => {
+        if (group.isCollapsed) {
+            group.colSpan = 1;
+            columns.push({
+                type: 'era-summary',
+                era: group.era,
+                patches: group.patches,
+                count: group.patches.length,
+                hasCurrent: group.hasCurrent,
+                hasPreview: group.hasPreview
+            });
+        } else {
+            group.colSpan = group.patches.length;
+            group.patches.forEach(patchObj => {
+                columns.push({
+                    type: 'patch',
+                    era: group.era,
+                    patch: patchObj
+                });
+            });
+        }
+    });
+
+    return { eraGroups, columns };
+}
+
+function summarizeEraForCharacter(char, eraName, eraPatches, fullHistory, patchIndexMap, buffEntries) {
+    // 依時間軸由舊到新排序該紀元期別，便於產生清楚明細
+    const orderedPatches = [...(eraPatches || [])]
+        .map(p => ({
+            patchObj: p,
+            idx: (patchIndexMap && patchIndexMap.has(p.patch)) ? patchIndexMap.get(p.patch) : -1
+        }))
+        .filter(item => item.idx !== -1)
+        .sort((a, b) => a.idx - b.idx);
+
+    const eraPatchSet = new Set(orderedPatches.map(item => item.patchObj.patch));
+    const eraBuffEntries = (buffEntries || []).filter(e => eraPatchSet.has(e.patch));
+    const eraBuffTypes = [];
+    eraBuffEntries.forEach(e => {
+        if (!eraBuffTypes.includes(e.type)) eraBuffTypes.push(e.type);
+    });
+
+    const debutPatch = getCharDebutVersion(char, Array.from(patchIndexMap ? patchIndexMap.keys() : []), patchIndexMap);
+    const isDebutInEra = Boolean(debutPatch && eraPatchSet.has(debutPatch));
+
+    const upPatches = [];
+    const termStartEntries = [];
+    let hasCollabActive = false;
+    let hasWait = false;
+    let maxWaitInEra = 0;
+    let hasTermEmpty = false;
+
+    orderedPatches.forEach(({ patchObj, idx }) => {
+        const cell = fullHistory[idx];
+        if (!cell) return;
+        if (cell.status === 'UP') {
+            upPatches.push(patchObj.patch);
+        } else if (cell.status === 'COLLAB' || cell.status === 'COLLAB_EMPTY') {
+            hasCollabActive = true;
+        } else if (cell.status === 'TERM_START') {
+            const types = (Array.isArray(cell.types) && cell.types.length > 0) ? cell.types : [cell.type];
+            types.forEach(t => termStartEntries.push({ type: t, patch: patchObj.patch }));
+        } else if (cell.status === 'TERM_EMPTY') {
+            hasTermEmpty = true;
+        } else if (cell.status === 'WAIT') {
+            hasWait = true;
+            if (typeof cell.gap === 'number' && cell.gap > maxWaitInEra) {
+                maxWaitInEra = cell.gap;
+            }
+        }
+    });
+
+    const tooltipLines = [`【${char.name}｜${eraName} 摘要（${orderedPatches.length}期）】`];
+    let label = '-';
+    let cls = 'era-summary-cell era-summary-none';
+    let isActive = false;
+    const subBadges = [];
+
+    if (char.isCollab) {
+        if (hasCollabActive) {
+            label = '聯動';
+            cls = `era-summary-cell era-summary-collab era-summary-active bg-${escapeHtml(char.elem)}`;
+            isActive = true;
+            tooltipLines.push(`• 狀態：長期聯動開放期間（起自 ${char.isCollab}）`);
+        } else {
+            tooltipLines.push('• 狀態：此紀元尚未開放聯動');
+        }
+    } else if (upPatches.length > 0) {
+        isActive = true;
+        if (isDebutInEra) {
+            label = upPatches.length > 1 ? `首+${upPatches.length - 1}` : '首';
+            cls = 'era-summary-cell era-summary-debut era-summary-active';
+            tooltipLines.push(`• 初登場：${upPatches[0]}`);
+            if (upPatches.length > 1) {
+                tooltipLines.push(`• 復刻：${upPatches.slice(1).join('、')}（共 UP ${upPatches.length} 次）`);
+            }
+        } else {
+            label = `×${upPatches.length}`;
+            cls = 'era-summary-cell era-summary-rerun era-summary-active';
+            tooltipLines.push(`• 復刻：${upPatches.join('、')}（共 ${upPatches.length} 次）`);
+        }
+        if (termStartEntries.length > 0) {
+            termStartEntries.forEach(entry => {
+                const meta = getAcquisitionMeta(entry.type);
+                subBadges.push({ label: meta.shortLabel, cellClass: meta.cellClass || 'term-fallback' });
+                tooltipLines.push(`• 特殊取得：${meta.label} (${entry.patch})`);
+            });
+        }
+    } else if (termStartEntries.length > 0) {
+        isActive = true;
+        const primaryMeta = getAcquisitionMeta(termStartEntries[termStartEntries.length - 1].type);
+        const labels = [];
+        termStartEntries.forEach(entry => {
+            const meta = getAcquisitionMeta(entry.type);
+            if (!labels.includes(meta.shortLabel)) labels.push(meta.shortLabel);
+            tooltipLines.push(`• 特殊取得：${meta.label} (${entry.patch})`);
+        });
+        label = labels.join('/');
+        cls = `era-summary-cell era-summary-term era-summary-active ${primaryMeta.cellClass || 'term-fallback'}`;
+    } else if (hasTermEmpty) {
+        isActive = true;
+        label = '·';
+        cls = 'era-summary-cell era-summary-term-empty era-summary-active';
+        tooltipLines.push('• 狀態：已轉入常駐／商店／自選途徑');
+    } else if (hasWait) {
+        isActive = true;
+        label = '—';
+        cls = 'era-summary-cell era-summary-wait era-summary-active';
+        tooltipLines.push(`• 狀態：此紀元無復刻（期內最長等待 ${maxWaitInEra} 期）`);
+    } else {
+        tooltipLines.push('• 狀態：此紀元尚未實裝');
+    }
+
+    if (eraBuffEntries.length > 0) {
+        const buffDesc = eraBuffEntries.map(e => `${getBuffMeta(e.type).icon} ${e.type} (${e.patch})`).join('、');
+        tooltipLines.push(`• 角色強化：${buffDesc}`);
+    }
+
+    return {
+        status: 'ERA_SUMMARY',
+        era: eraName,
+        label,
+        cls,
+        isActive,
+        buffTypes: eraBuffTypes,
+        subBadges,
+        tooltip: tooltipLines.join('\n')
+    };
+}
+
+function projectHistoryToDisplayColumns(char, fullHistory, patchesList, patchIndexMap, displayColumns, isPatchAscendingFlag) {
+    const buffEntries = getCharBuffEntries(char);
+    const collabStartIdx = (char.isCollab && patchIndexMap && patchIndexMap.has(char.isCollab))
+        ? patchIndexMap.get(char.isCollab)
+        : -1;
+
+    const projected = (displayColumns || []).map(col => {
+        if (col.type === 'era-summary') {
+            return summarizeEraForCharacter(char, col.era, col.patches, fullHistory, patchIndexMap, buffEntries);
+        }
+        const pIdx = (patchIndexMap && patchIndexMap.has(col.patch.patch)) ? patchIndexMap.get(col.patch.patch) : -1;
+        const origCell = (pIdx !== -1 && fullHistory[pIdx]) ? fullHistory[pIdx] : { status: 'NONE' };
+        // 針對聯動角色：先把 COLLAB_SPAN / HIDDEN 還原成逐期狀態，再於展開欄位中重新安全合併
+        if (char.isCollab && collabStartIdx !== -1 && pIdx !== -1 && pIdx < collabStartIdx) {
+            return { status: 'COLLAB_BEFORE', _origIdx: pIdx };
+        }
+        return origCell;
+    });
+
+    // 在「展開的連續 COLLAB_BEFORE」區段重新計算 COLLAB_SPAN（最多 5 格，不跨越任何折疊摘要欄）
+    if (char.isCollab && collabStartIdx !== -1) {
+        const collabBeforeIndices = [];
+        projected.forEach((cell, idx) => {
+            if (cell && cell.status === 'COLLAB_BEFORE') {
+                collabBeforeIndices.push(idx);
+            }
+        });
+        if (collabBeforeIndices.length > 0) {
+            // 找出緊鄰聯動開始（最大 _origIdx）的那一段連續展開區塊
+            const adjacentTargetIdx = Math.max(...collabBeforeIndices.map(i => projected[i]._origIdx));
+            const anchorPos = collabBeforeIndices.find(i => projected[i]._origIdx === adjacentTargetIdx);
+
+            // 沿著時間往前（升冪往左、降冪往右）收集連續的 COLLAB_BEFORE（最多 5 格）
+            const step = isPatchAscendingFlag ? -1 : 1;
+            const spanPositions = [];
+            let cur = anchorPos;
+            while (
+                cur >= 0 &&
+                cur < projected.length &&
+                projected[cur] &&
+                projected[cur].status === 'COLLAB_BEFORE' &&
+                spanPositions.length < 5
+            ) {
+                spanPositions.push(cur);
+                cur += step;
+            }
+
+            const spanSet = new Set(spanPositions);
+            collabBeforeIndices.forEach(pos => {
+                if (!spanSet.has(pos)) {
+                    projected[pos] = { status: 'NONE' };
+                }
+            });
+
+            if (spanPositions.length > 0) {
+                const leftmost = Math.min(...spanPositions);
+                projected[leftmost] = { status: 'COLLAB_SPAN', count: spanPositions.length };
+                spanPositions.forEach(pos => {
+                    if (pos !== leftmost) {
+                        projected[pos] = { status: 'HIDDEN' };
+                    }
+                });
+            }
+        }
+    }
+
+    return projected;
+}
+
+function updateToggleAllErasButton(activePatches) {
+    const btn = document.getElementById('toggle-all-eras-btn');
+    if (!btn) return;
+    const defaultCollapsed = getDefaultCollapsedEras(activePatches);
+    if (defaultCollapsed.length === 0) {
+        btn.style.display = 'none';
+        return;
+    }
+    const keepCount = getDefaultExpandedEraCount(activePatches);
+    btn.style.display = '';
+    const effective = getEffectiveCollapsedEraSet(activePatches);
+    if (effective.size > 0) {
+        btn.textContent = '⊞ 全部展開';
+        btn.title = '展開所有大版本紀元';
+        btn.classList.remove('active');
+    } else {
+        btn.textContent = '⊟ 折疊舊版';
+        btn.title = `僅展開最新 ${keepCount} 個大版本，折疊更舊紀元`;
+        btn.classList.add('active');
+    }
+}
+
+function toggleEraCollapse(era) {
+    if (!era) return;
+    const activePatches = isShowPreview ? PATCH_DATA : PATCH_DATA.filter(p => !p.isPreview);
+    const nextSet = getEffectiveCollapsedEraSet(activePatches);
+    if (nextSet.has(era)) {
+        nextSet.delete(era);
+    } else {
+        nextSet.add(era);
+    }
+    collapsedErasState = nextSet;
+    saveCollapsedErasToStorage(nextSet);
+    renderTable();
+    syncStateToUrl();
+}
+
+function toggleAllErasCollapse() {
+    const activePatches = isShowPreview ? PATCH_DATA : PATCH_DATA.filter(p => !p.isPreview);
+    const currentSet = getEffectiveCollapsedEraSet(activePatches);
+    const nextSet = currentSet.size > 0
+        ? new Set()
+        : new Set(getDefaultCollapsedEras(activePatches));
+    collapsedErasState = nextSet;
+    saveCollapsedErasToStorage(nextSet);
+    renderTable();
+    syncStateToUrl();
+}
+
 const VALID_SORT_MODES = new Set(['debut-desc', 'debut-asc', 'runs-desc', 'runs-asc', 'wait-desc', 'wait-asc']);
 const VALID_SORT_FIELDS = new Set(['debut', 'runs', 'wait']);
 
@@ -858,6 +1255,20 @@ function parseUrlState(searchStr) {
     const rawUp = params.get('up');
     const onlyCurrentVersionUp = rawUp === '1' || rawUp === 'true';
 
+    // 📦 collapse=1.x,2.x（指定折疊紀元）或 collapse=none（全部展開）
+    const rawCollapse = params.get('collapse');
+    let hasCollapsedParam = false;
+    let collapsedEras = null;
+    if (rawCollapse !== null) {
+        hasCollapsedParam = true;
+        const trimmed = rawCollapse.trim().toLowerCase();
+        if (trimmed === '' || trimmed === 'none' || trimmed === '0' || trimmed === 'false') {
+            collapsedEras = [];
+        } else {
+            collapsedEras = parseList('collapse');
+        }
+    }
+
     const state = {
         versions: parseList('ver'),
         paths: parseList('path'),
@@ -877,6 +1288,16 @@ function parseUrlState(searchStr) {
     } else {
         Object.defineProperty(state, 'onlyCurrentVersionUp', {
             value: false,
+            enumerable: false,
+            configurable: true,
+            writable: true
+        });
+    }
+    if (hasCollapsedParam) {
+        state.collapsedEras = collapsedEras;
+    } else {
+        Object.defineProperty(state, 'collapsedEras', {
+            value: null,
             enumerable: false,
             configurable: true,
             writable: true
@@ -924,6 +1345,24 @@ function buildUrlSearchParams(filterState, extraState = {}) {
         params.set('psort', 'asc');
     }
 
+    if (extraState.collapsedEras !== undefined && extraState.collapsedEras !== null) {
+        const currentList = Array.from(extraState.collapsedEras instanceof Set ? extraState.collapsedEras : extraState.collapsedEras)
+            .map(s => String(s).trim())
+            .filter(Boolean);
+        const defaultList = extraState.defaultCollapsedEras !== undefined && extraState.defaultCollapsedEras !== null
+            ? Array.from(extraState.defaultCollapsedEras)
+            : null;
+        const isSameAsDefault = defaultList !== null && areEraSetsEqual(currentList, defaultList);
+        if (!isSameAsDefault) {
+            if (currentList.length === 0) {
+                params.set('collapse', 'none');
+            } else {
+                const sorted = [...new Set(currentList)].sort((a, b) => (parseFloat(a) || 999) - (parseFloat(b) || 999));
+                params.set('collapse', sorted.join(','));
+            }
+        }
+    }
+
     return params.toString();
 }
 
@@ -932,7 +1371,13 @@ function syncStateToUrl() {
     if (typeof window === 'undefined' || !window.history || typeof window.history.replaceState !== 'function') return;
 
     const state = getFilterState();
-    const queryStr = buildUrlSearchParams(state, { charSortMode, isPatchAscending });
+    const extraState = { charSortMode, isPatchAscending };
+    if (collapsedErasState instanceof Set && typeof PATCH_DATA !== 'undefined' && Array.isArray(PATCH_DATA)) {
+        const activePatches = isShowPreview ? PATCH_DATA : PATCH_DATA.filter(p => !p.isPreview);
+        extraState.collapsedEras = getEffectiveCollapsedEraSet(activePatches);
+        extraState.defaultCollapsedEras = getDefaultCollapsedEras(activePatches);
+    }
+    const queryStr = buildUrlSearchParams(state, extraState);
     const pathname = window.location ? window.location.pathname : '';
     const hash = window.location ? (window.location.hash || '') : '';
     const newUrl = `${pathname}${queryStr ? '?' + queryStr : ''}${hash}`;
@@ -955,6 +1400,12 @@ function restoreStateFromUrl(searchStr) {
         }
         if (parsed.showPreview !== null) {
             isShowPreview = parsed.showPreview;
+        }
+        if (parsed.collapsedEras !== null) {
+            collapsedErasState = new Set(parsed.collapsedEras);
+        } else {
+            const storedCollapsed = loadCollapsedErasFromStorage();
+            collapsedErasState = storedCollapsed !== null ? storedCollapsed : null;
         }
 
         renderTable();
@@ -1260,17 +1711,58 @@ function getPatchColClass(patch, activePatchName) {
     return '';
 }
 
-function buildTableHeaderHtml(displayPatches, totalChars, activePatchName) {
-    let html = '<thead><tr>';
-    html += `<th rowspan="2" class="top-left-cell">
-        <div class="top-left-widget">
+function buildTableHeaderHtml(displayPatches, totalChars, activePatchName, displayLayout = null) {
+    const topLeftWidgetHtml = `<div class="top-left-widget">
             <div class="btn-group">
                 <button type="button" id="sort-char-btn" class="table-sort-btn${charSortMode !== 'debut-desc' ? ' active' : ''}">${getSortCharBtnLabel()}</button>
                 <button type="button" id="sort-patch-btn" class="table-sort-btn">版本 ${isPatchAscending ? '◀' : '▶'}</button>
             </div>
             <div class="table-count-badge" id="table-count-badge" title="符合條件的角色數量 / 總角色數量">共 ${totalChars} 位</div>
-        </div>
-    </th>`;
+        </div>`;
+
+    if (displayLayout && Array.isArray(displayLayout.eraGroups) && Array.isArray(displayLayout.columns)) {
+        const { eraGroups, columns } = displayLayout;
+        let html = '<thead><tr>';
+        html += `<th rowspan="3" class="top-left-cell">${topLeftWidgetHtml}</th>`;
+
+        eraGroups.forEach(group => {
+            const collapsedCls = group.isCollapsed ? ' is-collapsed' : '';
+            const currentCls = group.hasCurrent ? ' era-has-current' : '';
+            const previewCls = (!group.hasCurrent && group.hasPreview) ? ' era-has-preview' : '';
+            const actionText = group.isCollapsed ? '點擊展開' : '點擊折疊';
+            const toggleIcon = group.isCollapsed ? '▸' : '▾';
+            const btnLabel = group.isCollapsed
+                ? `<span class="era-toggle-icon">${toggleIcon}</span><span class="era-name">${escapeHtml(group.era)}</span><span class="era-count-pill">${group.patches.length}期</span>`
+                : `<span class="era-toggle-icon">${toggleIcon}</span><span class="era-name">${escapeHtml(group.era)}</span><span class="era-count-text">(${group.patches.length}期)</span>`;
+            html += `<th colspan="${group.colSpan}" class="era-group-th${collapsedCls}${currentCls}${previewCls}" data-era="${escapeHtml(group.era)}" title="${escapeHtml(group.era)}（共 ${group.patches.length} 期）－${actionText}"><button type="button" class="era-toggle-btn" data-era="${escapeHtml(group.era)}" aria-expanded="${!group.isCollapsed}">${btnLabel}</button></th>`;
+        });
+
+        html += '</tr><tr>';
+        columns.forEach(col => {
+            if (col.type === 'era-summary') {
+                const stateCls = col.hasCurrent ? ' current-patch-col' : (col.hasPreview ? ' preview-patch-col' : '');
+                html += `<th class="era-summary-th era-summary-date${stateCls}" data-era="${escapeHtml(col.era)}" title="點擊展開 ${escapeHtml(col.era)}（共 ${col.count} 期）">${formatEraDateRange(col.patches)}</th>`;
+            } else {
+                html += `<th${getPatchColClass(col.patch, activePatchName)}>${formatHeaderDate(col.patch.date)}</th>`;
+            }
+        });
+
+        html += '</tr><tr>';
+        columns.forEach(col => {
+            if (col.type === 'era-summary') {
+                const stateCls = col.hasCurrent ? ' current-patch-col' : (col.hasPreview ? ' preview-patch-col' : '');
+                html += `<th class="era-summary-th era-summary-label${stateCls}" data-era="${escapeHtml(col.era)}" title="點擊展開 ${escapeHtml(col.era)}（共 ${col.count} 期）">摘要</th>`;
+            } else {
+                html += `<th${getPatchColClass(col.patch, activePatchName)}>${col.patch.patch}</th>`;
+            }
+        });
+
+        html += '</tr></thead>';
+        return html;
+    }
+
+    let html = '<thead><tr>';
+    html += `<th rowspan="2" class="top-left-cell">${topLeftWidgetHtml}</th>`;
 
     displayPatches.forEach(p => {
         html += `<th${getPatchColClass(p, activePatchName)}>${formatHeaderDate(p.date)}</th>`;
@@ -1384,14 +1876,30 @@ function buildCharacterHistory(char, patchesList, patchIndexMap) {
     return history;
 }
 
-function buildHistoryCellsHtml(char, finalHistory, displayPatches, activePatchName, avatarUrl, fallbackUrl) {
+function buildHistoryCellsHtml(char, finalHistory, displayPatchesOrColumns, activePatchName, avatarUrl, fallbackUrl) {
     let html = '';
     const buffEntries = getCharBuffEntries(char);
 
     finalHistory.forEach((cell, cellIdx) => {
         if (cell.status === 'HIDDEN') return;
 
-        const patchObj = displayPatches[cellIdx];
+        const colItem = displayPatchesOrColumns ? displayPatchesOrColumns[cellIdx] : null;
+        if (cell.status === 'ERA_SUMMARY') {
+            const summaryColClass = (colItem && colItem.hasCurrent)
+                ? ' current-patch-col'
+                : ((colItem && colItem.hasPreview) ? ' preview-patch-col' : '');
+            const buffBadgeHtml = (cell.buffTypes && cell.buffTypes.length > 0)
+                ? buildBuffBadgeHtml(cell.buffTypes)
+                : '';
+            const subBadgeHtml = (cell.subBadges && cell.subBadges.length > 0)
+                ? `<span class="era-summary-sub">${cell.subBadges.map(b => `<span class="era-summary-sub-tag ${escapeHtml(b.cellClass)}">${escapeHtml(b.label)}</span>`).join('')}</span>`
+                : '';
+            const titleAttr = cell.tooltip ? ` title="${escapeHtml(cell.tooltip)}"` : '';
+            html += `<td class="${cell.cls}${summaryColClass}" data-era="${escapeHtml(cell.era || '')}"${titleAttr}>${buffBadgeHtml}<span class="era-summary-main">${escapeHtml(cell.label)}</span>${subBadgeHtml}</td>`;
+            return;
+        }
+
+        const patchObj = (colItem && colItem.type === 'patch') ? colItem.patch : colItem;
         const isCurrentCol = patchObj && (patchObj.patch === activePatchName);
         const isPreviewCol = patchObj && Boolean(patchObj.isPreview);
         let currentColClass = '';
@@ -1662,7 +2170,7 @@ function getCharacterType(char) {
     return 'normal';
 }
 
-function buildCharacterRowHtml(char, index, totalChars, patchesList, patchIndexMap, displayPatches, activePatchName) {
+function buildCharacterRowHtml(char, index, totalChars, patchesList, patchIndexMap, displayPatches, activePatchName, displayLayout = null) {
     const fallbackUrl = getFallbackAvatar(char.name);
     const avatarUrl = char.avatar ? char.avatar : fallbackUrl;
     const pathIconHtml = buildPathIconHtml(char.path);
@@ -1714,11 +2222,22 @@ function buildCharacterRowHtml(char, index, totalChars, patchesList, patchIndexM
             </div>
         </td>`;
 
-    let history = buildCharacterHistory(char, patchesList, patchIndexMap);
+    const history = buildCharacterHistory(char, patchesList, patchIndexMap);
 
-    const finalHistory = isPatchAscending ? history : history.reverse();
-
-    html += buildHistoryCellsHtml(char, finalHistory, displayPatches, activePatchName, avatarUrl, fallbackUrl);
+    if (displayLayout && Array.isArray(displayLayout.columns)) {
+        const projectedHistory = projectHistoryToDisplayColumns(
+            char,
+            history,
+            patchesList,
+            patchIndexMap,
+            displayLayout.columns,
+            isPatchAscending
+        );
+        html += buildHistoryCellsHtml(char, projectedHistory, displayLayout.columns, activePatchName, avatarUrl, fallbackUrl);
+    } else {
+        const finalHistory = isPatchAscending ? history : [...history].reverse();
+        html += buildHistoryCellsHtml(char, finalHistory, displayPatches, activePatchName, avatarUrl, fallbackUrl);
+    }
     html += `</tr>`;
     return html;
 }
@@ -1765,16 +2284,18 @@ function renderTable() {
 
     updateSortControlsUI();
 
-    // 2. 決定小版本陣列順序
+    // 2. 決定小版本陣列順序與方案 A 紀元折疊顯示欄位（僅作用於顯示層）
     const displayPatches = isPatchAscending ? [...activePatches] : [...activePatches].reverse();
+    const collapsedEraSet = getEffectiveCollapsedEraSet(activePatches);
+    const displayLayout = buildDisplayColumns(displayPatches, collapsedEraSet, activePatchName);
 
     renderFilters(CHARACTERS, patchesList, patchIndexMap);
 
-    let html = buildTableHeaderHtml(displayPatches, totalChars, activePatchName);
+    let html = buildTableHeaderHtml(displayPatches, totalChars, activePatchName, displayLayout);
 
     html += '<tbody>';
     CHARACTERS.forEach((char, index) => {
-        html += buildCharacterRowHtml(char, index, totalChars, patchesList, patchIndexMap, displayPatches, activePatchName);
+        html += buildCharacterRowHtml(char, index, totalChars, patchesList, patchIndexMap, displayPatches, activePatchName, displayLayout);
     });
     html += '</tbody>';
     
@@ -1785,6 +2306,7 @@ function renderTable() {
     const jumpLatestBtn = document.getElementById('jump-latest-btn');
     const jumpOldestBtn = document.getElementById('jump-oldest-btn');
     updateJumpButtons(jumpLatestBtn, jumpOldestBtn);
+    updateToggleAllErasButton(activePatches);
 
     rebindControlListeners();
 }
@@ -1870,6 +2392,7 @@ function setupJumpButtons() {
     const tableWrap = document.querySelector('.table-wrap');
     const jumpLatestBtn = document.getElementById('jump-latest-btn');
     const jumpOldestBtn = document.getElementById('jump-oldest-btn');
+    const toggleAllErasBtn = document.getElementById('toggle-all-eras-btn');
 
     if (jumpLatestBtn && tableWrap) {
         jumpLatestBtn.addEventListener('click', () => {
@@ -1880,6 +2403,13 @@ function setupJumpButtons() {
     if (jumpOldestBtn && tableWrap) {
         jumpOldestBtn.addEventListener('click', () => {
             tableWrap.scrollTo({ left: tableWrap.scrollWidth, behavior: 'smooth' });
+        });
+    }
+
+    if (toggleAllErasBtn && !toggleAllErasBtn._hsrEraAllBound) {
+        toggleAllErasBtn._hsrEraAllBound = true;
+        toggleAllErasBtn.addEventListener('click', () => {
+            toggleAllErasCollapse();
         });
     }
 }
@@ -2015,7 +2545,10 @@ function setupExportButton() {
                                              cell.classList.contains('w-high') ||
                                              cell.classList.contains('w-crit') ||
                                              cell.classList.contains('term-pool') ||
-                                             cell.classList.contains('term-shop');
+                                             cell.classList.contains('term-shop') ||
+                                             cell.classList.contains('term-stellar') ||
+                                             cell.classList.contains('term-fallback') ||
+                                             cell.classList.contains('era-summary-active');
                         
                         if (isActiveCell && colIdx > 0) {
                             const start = colIdx;
@@ -2193,6 +2726,12 @@ function setupTableInteractions() {
         trackerTable.addEventListener('click', (e) => {
             if (e.target?.id === 'empty-reset-btn') {
                 clearAllFilters();
+                return;
+            }
+            const eraToggleEl = e.target.closest?.('.era-toggle-btn, .era-group-th, .era-summary-th');
+            if (eraToggleEl && eraToggleEl.dataset && eraToggleEl.dataset.era) {
+                e.stopPropagation();
+                toggleEraCollapse(eraToggleEl.dataset.era);
                 return;
             }
             const infoCell = e.target.closest?.('.char-info-cell');
@@ -2500,7 +3039,9 @@ function updateTableUI(table, visibleCount, totalChars) {
 
     let emptyRow = table.querySelector('tbody tr.empty-row');
     const headerThs = table.querySelectorAll('thead tr:first-child th');
-    const totalCols = headerThs.length > 0 ? headerThs.length : (PATCH_DATA.length + 1);
+    const totalCols = headerThs.length > 0
+        ? Array.from(headerThs).reduce((sum, th) => sum + (parseInt(th.getAttribute('colspan') || '1', 10) || 1), 0)
+        : (PATCH_DATA.length + 1);
     if (visibleCount === 0) {
         if (!emptyRow) {
             emptyRow = document.createElement('tr');
@@ -2626,6 +3167,15 @@ if (typeof module !== 'undefined' && module.exports) {
         setupUtilityToggles,
         clearAllFilters,
         isRegisteredPath,
-        getDefaultBuffType
+        getDefaultBuffType,
+        getPatchEra,
+        collectPatchEras,
+        getDefaultExpandedEraCount,
+        getDefaultCollapsedEras,
+        buildDisplayColumns,
+        summarizeEraForCharacter,
+        projectHistoryToDisplayColumns,
+        toggleEraCollapse,
+        toggleAllErasCollapse
     };
 }

@@ -536,13 +536,13 @@ h1::before {
 }
 
 /* 預覽版本直欄視覺區隔 */
-thead tr:nth-child(1) th.preview-patch-col {
+thead tr:nth-last-child(2) th.preview-patch-col {
     background: linear-gradient(180deg, #2d1942 0%, #231433 100%) !important;
     color: #e9d5ff !important;
     border-top: 2px solid #c084fc !important;
 }
 
-thead tr:nth-child(2) th.preview-patch-col {
+thead tr:nth-last-child(1) th.preview-patch-col {
     background: #1f122e !important;
     color: #d8b4fe !important;
 }
@@ -754,6 +754,17 @@ thead th {
 
 thead tr:nth-child(1) th {
     top: 0;
+    height: 26px;
+    font-size: 11px;
+    color: #e2e8f0;
+    line-height: 1.15;
+    padding: 2px 4px;
+    background: linear-gradient(180deg, #1b253d 0%, #141c2f 100%);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+thead tr:nth-child(2) th {
+    top: 26px;
     height: 31px;
     font-size: 10px;
     color: var(--text-muted);
@@ -762,8 +773,8 @@ thead tr:nth-child(1) th {
     background: #141c2e;
 }
 
-thead tr:nth-child(2) th {
-    top: 31px;
+thead tr:nth-child(3) th {
+    top: 57px;
     height: 25px;
     font-size: 11px;
     line-height: 1.15;
@@ -771,6 +782,210 @@ thead tr:nth-child(2) th {
     background: var(--th-sub-bg);
     border-bottom: 1px solid rgba(148, 163, 184, 0.28);
     box-shadow: 0 3px 6px rgba(0, 0, 0, 0.25);
+}
+
+/* 📦 方案 A：大版本紀元折疊表頭與摘要欄深空琉璃樣式 */
+.era-all-btn {
+    color: #fde68a;
+    border-color: rgba(245, 196, 81, 0.36);
+    background: rgba(34, 30, 18, 0.72);
+}
+
+.era-all-btn:hover {
+    background: rgba(245, 196, 81, 0.18);
+    color: #ffffff;
+    border-color: var(--accent-gold);
+    box-shadow: 0 0 12px rgba(245, 196, 81, 0.32);
+}
+
+.era-all-btn.active {
+    background: rgba(245, 196, 81, 0.22);
+    color: #fef08a;
+    border-color: rgba(245, 196, 81, 0.65);
+}
+
+thead th.era-group-th {
+    cursor: pointer;
+    padding: 0 !important;
+    border-right: 1px solid rgba(148, 163, 184, 0.34);
+    transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+thead th.era-group-th:hover {
+    background: linear-gradient(180deg, #243252 0%, #1a243d 100%);
+}
+
+thead th.era-group-th.is-collapsed {
+    background: linear-gradient(180deg, rgba(30, 41, 70, 0.96) 0%, rgba(19, 27, 48, 0.98) 100%);
+    border-right: 1px solid rgba(56, 189, 248, 0.38);
+    min-width: 56px;
+}
+
+thead th.era-group-th.is-collapsed:hover {
+    background: linear-gradient(180deg, rgba(38, 57, 94, 0.98) 0%, rgba(25, 37, 66, 0.98) 100%);
+}
+
+thead th.era-group-th.era-has-current {
+    border-top: 2px solid rgba(245, 196, 81, 0.85) !important;
+}
+
+thead th.era-group-th.era-has-preview {
+    border-top: 2px solid rgba(192, 132, 252, 0.8) !important;
+}
+
+.era-toggle-btn {
+    width: 100%;
+    height: 100%;
+    min-height: 24px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 2px 6px;
+    letter-spacing: 0.3px;
+    user-select: none;
+}
+
+.era-toggle-icon {
+    font-size: 10px;
+    color: var(--accent-cyan);
+    line-height: 1;
+}
+
+.era-group-th.is-collapsed .era-toggle-icon {
+    color: var(--accent-gold);
+}
+
+.era-name {
+    color: #f8fafc;
+}
+
+.era-count-text {
+    font-size: 10px;
+    font-weight: 500;
+    color: #94a3b8;
+}
+
+.era-count-pill {
+    font-size: 9px;
+    font-weight: 600;
+    color: #bae6fd;
+    background: rgba(56, 189, 248, 0.16);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: 999px;
+    padding: 0 4px;
+    line-height: 1.35;
+}
+
+thead th.era-summary-th {
+    cursor: pointer;
+    min-width: 56px;
+    background: linear-gradient(180deg, rgba(22, 31, 52, 0.96) 0%, rgba(15, 22, 38, 0.98) 100%) !important;
+    border-right: 1px solid rgba(56, 189, 248, 0.28);
+    color: #94a3b8;
+    transition: background 0.18s ease, color 0.18s ease;
+}
+
+thead th.era-summary-th:hover {
+    background: rgba(36, 52, 86, 0.96) !important;
+    color: #e2e8f0;
+}
+
+thead th.era-summary-date {
+    font-size: 9.5px;
+    color: #7dd3fc;
+}
+
+thead th.era-summary-label {
+    font-size: 10.5px;
+    color: #cbd5e1;
+    letter-spacing: 0.5px;
+}
+
+/* 折疊後的紀元摘要儲存格 */
+td.era-summary-cell {
+    min-width: 56px;
+    padding: 2px 4px;
+    border-right: 1px solid rgba(56, 189, 248, 0.22);
+    vertical-align: middle;
+    text-align: center;
+    cursor: default;
+}
+
+.era-summary-main {
+    display: inline-block;
+    line-height: 1.2;
+}
+
+td.era-summary-debut {
+    background: linear-gradient(135deg, rgba(245, 196, 81, 0.22) 0%, rgba(180, 120, 20, 0.16) 100%);
+    color: #fde68a;
+    font-weight: 700;
+    font-size: 11px;
+    text-shadow: 0 0 6px rgba(245, 196, 81, 0.35);
+}
+
+td.era-summary-rerun {
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.20) 0%, rgba(30, 64, 120, 0.24) 100%);
+    color: #bae6fd;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+td.era-summary-term {
+    font-size: 10px;
+    font-weight: 700;
+}
+
+td.era-summary-collab {
+    color: #0b0e17;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+}
+
+td.era-summary-wait {
+    background-color: rgba(23, 32, 51, 0.78);
+    color: #64748b;
+    font-size: 11px;
+}
+
+td.era-summary-term-empty {
+    background-color: #0f1522;
+    color: rgba(148, 163, 184, 0.38);
+    font-size: 11px;
+}
+
+td.era-summary-none {
+    background-color: #0d121d;
+    color: rgba(148, 163, 184, 0.22);
+    font-size: 11px;
+}
+
+.era-summary-sub {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    margin-left: 3px;
+    vertical-align: middle;
+}
+
+.era-summary-sub-tag {
+    display: inline-block;
+    font-size: 8.5px;
+    font-weight: 700;
+    line-height: 1.25;
+    padding: 0 3px;
+    border-radius: 3px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
 }
 
 th:first-child,
@@ -1081,13 +1296,13 @@ thead th.top-left-cell {
 }
 
 /* 🌟 星軌流光金：當前進行中版本欄高亮 */
-thead tr:nth-child(1) th.current-patch-col {
+thead tr:nth-last-child(2) th.current-patch-col {
     background: linear-gradient(180deg, #423205 0%, #2e2304 100%) !important;
     color: #fde68a !important;
     border-top: 2px solid var(--accent-gold) !important;
 }
 
-thead tr:nth-child(2) th.current-patch-col {
+thead tr:nth-last-child(1) th.current-patch-col {
     background: #2b2003 !important;
     color: var(--accent-gold) !important;
     font-weight: 700;
