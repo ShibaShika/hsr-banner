@@ -988,11 +988,13 @@ td.era-summary-none {
     border: 1px solid rgba(255, 255, 255, 0.2);
 }
 
-th:first-child,
-td:first-child {
+thead th.top-left-cell,
+tbody tr:not(.empty-row) td:first-child {
     position: sticky;
     left: 0;
     z-index: 11;
+    width: 1px;
+    white-space: nowrap;
     text-align: left;
     box-shadow: 4px 0 10px rgba(0, 0, 0, 0.45);
     padding: 0;
@@ -1068,6 +1070,7 @@ thead th.top-left-cell {
 .char-info-cell {
     display: flex;
     align-items: center;
+    width: max-content;
     padding: 3px 8px 3px 6px;
     color: #f8fafc;
     font-weight: 600;
