@@ -56,37 +56,10 @@
 
 ---
 
-## 4. 任務前置模組適配度審查與動態模型建議協議 (Adaptive Model Tier Protocol)
+## 4. 算力分級、按需技能與對話治理
 
-本協議採用**「抽象算力階級 + 平台即時感知」**設計，嚴禁在規範或腳本中寫死特定模型名稱，以確保隨 Antigravity 平台迭代自動跟上最新模型（並恪守**僅使用 Google Gemini 原生系列、排除 Claude 與 GPT** 之鐵則）：
-
-### A. 抽象算力階級標準
-- **`light`（輕量極速級）**：輕量高速模型（低思考 `Low / Medium`）— 適用純查詢、文字記錄、常規 GitOps。
-- **`standard`（常規主力級）**：輕量/中階模型高思考（`High`）或進階主力低思考 — 適用單一明確功能開發、局部單元測試、UI 微調、局部審查。
-- **`heavy`（高階推理級）**：高階旗艦模型（優先挑選即時額度 > 0% 之最新高階 Gemini 模型，開 `High` 至極限 `XHigh`）— 適用複雜病因除錯、長日誌診斷、動態架構重構、防護門檻擴充。
-
-### B. 動態查詢與全域同步 (Auto-Sync)
-- 專案維護共用工具 [`tool/maintenance/model_tiers.py`](tool/maintenance/model_tiers.py)，優先讀取專案覆蓋檔（`docs/model_tiers.json`）或全域共用配置（`~/.gemini/config/model_tiers.json`）：
-  ```powershell
-  # 查詢目前生效之模型階級與剩餘配額
-  uv run python tool/maintenance/model_tiers.py --show
-  ```
-- 當環境出現新模型或某高階模型額度耗盡時，Agent 應唯讀調用 `swarm(action="models", all=True)` 取得最新模型清單與剩餘配額，並透過 `tool/maintenance/model_tiers.py --stdin` 寫入更新。
-
-### C. 算力適配自我提醒
-1. **配置過低（高風險做錯）**：若任務屬 `heavy` 級別而當前運行在 `light` 配置，**必須在開頭給出強烈風險提示**，建議依即時可用額度切換至 `heavy` 階級再執行。
-2. **配置過高（額度浪費提醒）**：若任務僅屬 `light` 級別而當前開著高階推理階級（`heavy`），**需在回覆中溫馨提醒**改用 `light` 階級即可高效完成。
-3. **配置契合**：直接高效施工並給出精準交付。
-
-### D. 回覆結尾標準建議格式
-每次回覆結尾建議附上動態計算後的可複製建議區塊（優先從 `~/.gemini/config/model_tiers.json` 或 `tool/maintenance/model_tiers.py` 查詢結果填入真實型號名稱與尚有配額之選項）：
-```markdown
-> 🎯 **下一輪對話建議配置**：
-> - **建議模組**：`<依即時 model_tiers 選定的可用 Google Gemini 模型>`
-> - **思考程度**：`<依平台支援的實際檔位：Low / Medium / High / XHigh>`
-> - **建議理由**：<簡要說明任務複雜度、對應算力階級與即時配額考量>
-> - **建議內容**：`<此處提供可直接複製貼到下一次對話的精確文字指令>`
-```
+- **專案測試與建置技能**：執行 Python 爬蟲單元測試、前端 Jest DOM 測試或查詢算力階級時，可參閱 [SKILL.md](.agents/skills/project-dev/SKILL.md)。
+- **全域統一治理**：TypeSafe Jev 自動安全守門、動態模型適配提醒（參考 `~/.gemini/config/model_tiers.json`，僅推薦 Google Gemini 原生系列）、回覆結尾 `🎯 下一輪對話建議配置` 區塊，以及對話肥大時的 **「執行交接」**，統一遵循全域 `~/.gemini/GEMINI.md` 規範。
 
 ---
 
