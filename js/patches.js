@@ -267,7 +267,16 @@ const PATCH_DATA = [
     },
     {
         patch: "4.8下",
-        date: "27/01/13",
+        date: "27/01/12"
+    },
+    {
+        patch: "4.9上",
+        date: "27/02/02",
+        isPreview: true
+    },
+    {
+        patch: "4.9下",
+        date: "27/02/23",
         isPreview: true
     }
 ];

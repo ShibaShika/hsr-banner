@@ -747,7 +747,8 @@ const RAW_CHARACTERS = [
         elem: "風",
         avatar: "",
         runs: [
-            "4.5上"
+            "4.5上",
+            "4.8上"
         ]
     },
     {
@@ -757,7 +758,8 @@ const RAW_CHARACTERS = [
         elem: "量子",
         avatar: "",
         runs: [
-            "4.5下"
+            "4.5下",
+            "4.8下"
         ]
     },
     {
@@ -790,7 +792,8 @@ const RAW_CHARACTERS = [
         elem: "物理",
         avatar: "",
         runs: [
-            "4.8上"
+            "4.8上",
+            "4.8下"
         ]
     },
     {
@@ -800,7 +803,41 @@ const RAW_CHARACTERS = [
         elem: "冰",
         avatar: "",
         runs: [
-            "4.8上"
+            "4.8上",
+            "4.8下"
         ]
+    },
+    {
+        cid: "",
+        name: "流螢•末光",
+        path: "Finality",
+        elem: "火",
+        avatar: "",
+        runs: [
+            "4.9上"
+        ],
+        isPreview: true
+    },
+    {
+        cid: "",
+        name: "失鄉客",
+        path: "同諧",
+        elem: "物理",
+        avatar: "",
+        runs: [
+            "4.9上"
+        ],
+        isPreview: true
+    },
+    {
+        cid: "",
+        name: "開拓者",
+        path: "毀滅",
+        elem: "物理",
+        avatar: "",
+        runs: [
+            "4.9上"
+        ],
+        isPreview: true
     }
 ];
