@@ -1,5 +1,5 @@
-// 更新日期: 2026/12/12
-const LAST_UPDATED = "2026/12/12";
+// 更新日期: 2026/12/24
+const LAST_UPDATED = "2026/12/24";
 
 const RAW_CHARACTERS = [
     {

@@ -1,4 +1,4 @@
-// 更新日期: 2026/12/12
+// 更新日期: 2026/12/24
 
 const PATCH_DATA = [
     {
@@ -267,16 +267,16 @@ const PATCH_DATA = [
     },
     {
         patch: "4.8下",
-        date: "27/01/12"
+        date: "27/01/13"
     },
     {
         patch: "4.9上",
-        date: "27/02/02",
+        date: "27/02/03",
         isPreview: true
     },
     {
         patch: "4.9下",
-        date: "27/02/23",
+        date: "27/02/24",
         isPreview: true
     }
 ];
