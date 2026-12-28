@@ -1,5 +1,5 @@
-// 更新日期: 2026/12/24
-const LAST_UPDATED = "2026/12/24";
+// 更新日期: 2026/12/28
+const LAST_UPDATED = "2026/12/28";
 
 const RAW_CHARACTERS = [
     {
@@ -839,5 +839,16 @@ const RAW_CHARACTERS = [
             "4.9上"
         ],
         isPreview: true
+    },
+    {
+        cid: "1514",
+        name: "艾蓮",
+        path: "毀滅",
+        elem: "冰",
+        avatar: "",
+        runs: [
+            "4.8上",
+            "4.8下"
+        ]
     }
 ];
