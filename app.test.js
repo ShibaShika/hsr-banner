@@ -1420,6 +1420,26 @@ describe('app.js pure functions', () => {
             expect(document.querySelector('#icon-wrap .icon-fallback-badge').textContent).toBe('E');
         });
 
+        it('registers 終末 in js/paths.js and degrades to 終 glass badge when Finality.png fails to load', () => {
+            const { PATH_ORDER: regOrder, PATH_ICONS: regIcons } = require('./js/paths.js');
+            expect(regOrder).toContain('終末');
+            expect(regIcons['終末']).toContain('/icon/path/Finality.png');
+
+            global.PATH_ORDER = regOrder;
+            global.PATH_ICONS = regIcons;
+            document.body.innerHTML = `<div id="finality-wrap">${buildPathIconHtml('終末')}</div>`;
+            const img = document.querySelector('#finality-wrap img');
+            expect(img).not.toBeNull();
+            expect(img.getAttribute('src')).toBe(regIcons['終末']);
+
+            const badge = handleIconError(img);
+            expect(badge).not.toBeNull();
+            expect(document.querySelector('#finality-wrap img')).toBeNull();
+            const fallback = document.querySelector('#finality-wrap .icon-fallback-badge');
+            expect(fallback).not.toBeNull();
+            expect(fallback.textContent).toBe('終');
+        });
+
         it('dynamically renders new buff mode buttons, filters by specific buff tag, and syncs ?path= & ?buff= URL params', () => {
             document.body.innerHTML = `
                 <div id="version-items-container"></div>

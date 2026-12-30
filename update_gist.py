@@ -19,6 +19,8 @@ TZ_TW = timezone(timedelta(hours=8))
 REQUEST_TIMEOUT = 25
 PATCH_NAME_RE = re.compile(r'^\d+\.\d+[上下中]$')
 WIKI_API_URL = "https://honkai-star-rail.fandom.com/api.php"
+BWIKI_API_URL = "https://wiki.biligame.com/sr/api.php"
+BWIKI_TIMEOUT = 10
 
 # Regexes for extracting collaboration/upcoming versions and characters
 RE_UPCOMING_VERSION_1 = re.compile(r'(?:begin in|release in|start in|in)\s*\[\[Version\s*(\d+\.\d+)\]\]', re.IGNORECASE)
@@ -36,6 +38,8 @@ PATH_MAP = {
     "Remembrance": "記憶", "Memory": "記憶",
     "Elation": "歡愉",
     # 星神命途（未來可能開放為可操作命途），僅做中文化映射，不影響既有判定
+    "Finality": "終末",
+    "Permanence": "不朽",
     "Propagation": "繁育",
     "Order": "秩序",
     "Trailblaze": "開拓",
@@ -45,10 +49,11 @@ PATH_MAP = {
     "Equilibrium": "平衡"
 }
 PATH_MAP_LOWER = {k.lower(): v for k, v in PATH_MAP.items()}
+DYNAMIC_PATH_MAP_LOWER = {}
 KNOWN_PATH_NAMES = set(PATH_MAP.values())
 
 # 前端 js/paths.js 已註冊專屬圖示與排序的「核心命途」；其餘命途一律以動態方式保留並由前端通用降級樣式呈現
-CORE_PATHS = ("毀滅", "巡獵", "智識", "同諧", "虛無", "存護", "豐饒", "記憶", "歡愉")
+CORE_PATHS = ("毀滅", "巡獵", "智識", "同諧", "虛無", "存護", "豐饒", "記憶", "歡愉", "終末")
 UNKNOWN_LABEL = "未知"
 
 ELEM_MAP = {
@@ -126,6 +131,7 @@ ACQUISITION_TYPE_MAP = {
 STANDARD_FIVE_STAR_CIDS = frozenset({
     "1003", "1004", "1101", "1104", "1107", "1209", "1211",
     "8001", "8002", "8003", "8004", "8005", "8006", "8007", "8008",
+    "8009", "8010",
 })
 STANDARD_FIVE_STAR_NAMES = frozenset({
     "himeko", "welt", "bronya", "gepard", "clara", "yanqing", "bailu", "trailblazer",
@@ -199,11 +205,28 @@ def normalize_patch_date(value):
 RE_PATH_PREFIX = re.compile(r'^(?:path(?:\s+of\s+|\s*[/:：]\s*|\s+))?(?:the\s+)?', re.IGNORECASE)
 
 
+def register_dynamic_path_mapping(raw_key, zht_name):
+    """註冊動態命途英文／內部代號對照繁中名稱（供 StarRailRes paths.json 與 Wiki 備援使用）"""
+    if not raw_key or not zht_name or not contains_cjk(str(zht_name)):
+        return
+    clean_zht = clean_wikitext_value(str(zht_name)).strip()
+    if not clean_zht:
+        return
+    key_str = str(raw_key).strip()
+    if not key_str:
+        return
+    DYNAMIC_PATH_MAP_LOWER[key_str.lower()] = clean_zht
+    stripped = RE_PATH_PREFIX.sub('', key_str).strip()
+    if stripped:
+        DYNAMIC_PATH_MAP_LOWER[stripped.lower()] = clean_zht
+
+
 def normalize_path_name(raw):
     """
     將任意來源（StarRailRes ID、Wiki 文字、Wiki 連結、dict）的命途正規化為繁中名稱。
     - 已知命途：映射為繁中（如 Hunt / The Hunt / [[Path/Hunt|The Hunt]] ➡️ 巡獵）
-    - 未知新命途：保留清理後的原始名稱（如 Finality ➡️ Finality、繁育 ➡️ 繁育），絕不拋錯
+    - 動態命途：查詢執行期間載入的 StarRailRes paths.json / Wiki 譯名快取
+    - 未知新命途：保留清理後的原始名稱（如 Singularity ➡️ Singularity、繁育 ➡️ 繁育），絕不拋錯
     - 空值：回傳「未知」
     """
     if isinstance(raw, dict):
@@ -217,7 +240,12 @@ def normalize_path_name(raw):
     if val in KNOWN_PATH_NAMES:
         return val
     stripped = RE_PATH_PREFIX.sub('', val).strip() or val
-    mapped = PATH_MAP_LOWER.get(stripped.lower()) or PATH_MAP_LOWER.get(val.lower())
+    mapped = (
+        PATH_MAP_LOWER.get(stripped.lower())
+        or PATH_MAP_LOWER.get(val.lower())
+        or DYNAMIC_PATH_MAP_LOWER.get(stripped.lower())
+        or DYNAMIC_PATH_MAP_LOWER.get(val.lower())
+    )
     return mapped or stripped
 
 
@@ -314,15 +342,22 @@ def collect_buff_types(chars):
 
 
 def is_standard_five_star(name="", cid=""):
-    """判定是否為常駐 5 星或主角群（避免誤將常駐角色視為限定特殊取得）"""
-    if cid and str(cid).strip() in STANDARD_FIVE_STAR_CIDS:
-        return True
+    """判定是否為常駐 5 星或主角群（避免誤將常駐角色或開拓者視為限定角色）"""
+    if cid:
+        cid_str = str(cid).strip()
+        if cid_str in STANDARD_FIVE_STAR_CIDS or re.fullmatch(r'8\d{3}', cid_str):
+            return True
     if not name:
         return False
     raw = str(name).strip()
     if raw in STANDARD_FIVE_STAR_NAMES or raw.lower() in STANDARD_FIVE_STAR_NAMES:
         return True
     if sanitize_name(raw) in STANDARD_FIVE_STAR_NAMES:
+        return True
+    # 僅對免費主角開拓者放寬前綴比對，避免誤傷限定 SP（如姬子•啟行 / Himeko • Nova）
+    if re.match(r'^trailblazer(?:\b|[\s(•・·])', raw, re.IGNORECASE):
+        return True
+    if raw.startswith(('開拓者', '开拓者')):
         return True
     return False
 
@@ -777,6 +812,35 @@ def fetch_fandom_schedules_and_patches(session):
 # ──────────────────────────────────────────────────
 # 角色中文化與資訊補全引擎
 # ──────────────────────────────────────────────────
+def load_starrailres_paths_map(session):
+    """第二層零字典命途翻譯備援：動態載入 StarRailRes index_new/cht/paths.json"""
+    url = "https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/index_new/cht/paths.json"
+    try:
+        resp = session.get(url, timeout=REQUEST_TIMEOUT)
+        paths_data = resp.json()
+        if not isinstance(paths_data, dict):
+            return 0
+        count = 0
+        for p_id, p_info in paths_data.items():
+            if not isinstance(p_info, dict):
+                continue
+            zht_name = p_info.get("name")
+            if not zht_name or not contains_cjk(str(zht_name)):
+                continue
+            for key_candidate in (p_id, p_info.get("id"), p_info.get("text")):
+                if key_candidate:
+                    register_dynamic_path_mapping(key_candidate, zht_name)
+            icon_path = p_info.get("icon") or ""
+            if icon_path:
+                icon_stem = os.path.splitext(os.path.basename(str(icon_path)))[0]
+                if icon_stem:
+                    register_dynamic_path_mapping(icon_stem, zht_name)
+            count += 1
+        return count
+    except Exception:
+        return 0
+
+
 def fetch_starrailres_data(session):
     print("正在從 StarRailRes 抓取解包角色庫...")
     base = "https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/index_new"
@@ -785,6 +849,9 @@ def fetch_starrailres_data(session):
         cht_res = session.get(f"{base}/cht/characters.json", timeout=REQUEST_TIMEOUT).json()
         if not isinstance(en_res, dict) or not isinstance(cht_res, dict):
             return {}, {}
+        loaded_paths = load_starrailres_paths_map(session)
+        if loaded_paths:
+            print(f"  → StarRailRes 動態命途對照表載入 {loaded_paths} 項")
         print("  → StarRailRes 解包庫載入成功")
         return en_res, cht_res
     except Exception as e:
@@ -792,10 +859,148 @@ def fetch_starrailres_data(session):
         return {}, {}
 
 
-def _parse_upcoming_characters(session, next_p, existing_schedules):
+def _parse_ver_tuple(text):
+    """將版本字串（如 5.0、5.0上、4.10下）解析為整數 (major, minor) tuple"""
+    if not text:
+        return None
+    m = re.search(r'(\d+)\.(\d+)', str(text))
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)))
+
+
+def _parse_bwiki_date(raw_date):
+    """將 Bwiki 常見日期格式（2027/02/01、2027-02-01、2027.02.01、2027年2月1日）轉為 YY/MM/DD"""
+    if not raw_date:
+        return None
+    s = str(raw_date).strip()
+    m_cn = re.search(r'(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?', s)
+    if m_cn:
+        s = f"{int(m_cn.group(1)):04d}/{int(m_cn.group(2)):02d}/{int(m_cn.group(3)):02d}"
+    else:
+        m_num = re.search(r'(\d{4})[./-](\d{1,2})[./-](\d{1,2})', s)
+        if m_num:
+            s = f"{int(m_num.group(1)):04d}/{int(m_num.group(2)):02d}/{int(m_num.group(3)):02d}"
+    return normalize_patch_date(s)
+
+
+def parse_bwiki_upcoming_versions(wikitext, base_ver_tuple):
+    """從 Bwiki「版本新增内容」解析所有大於 base_ver_tuple 的未來版本（升冪排序）"""
+    if not wikitext or not base_ver_tuple:
+        return []
+    candidates = {}
+    for m in re.finditer(r'\{\{\s*版本内容\b([^}]*)\}\}', wikitext):
+        body = m.group(1)
+        m_ver = re.search(r'版本数\s*=\s*(\d+\.\d+)', body)
+        if not m_ver:
+            continue
+        ver_str = m_ver.group(1).strip()
+        vt = _parse_ver_tuple(ver_str)
+        if not vt or vt <= base_ver_tuple:
+            continue
+        m_date = re.search(r'更新时间\s*=\s*([^|\n}]+)', body)
+        norm_date = _parse_bwiki_date(m_date.group(1)) if m_date else None
+        candidates[vt] = {
+            'version': f"{vt[0]}.{vt[1]}",
+            'ver_tuple': vt,
+            'date': norm_date,
+        }
+    return [candidates[k] for k in sorted(candidates.keys())]
+
+
+def fetch_bwiki_next_version(session, base_ver_tuple):
+    """非阻斷式查詢 Bwiki「版本新增内容」，取得下一個大於 base_ver_tuple 的版本與官方預估日期"""
+    if session is None or not base_ver_tuple:
+        return None
+    try:
+        resp = session.get(
+            BWIKI_API_URL,
+            params={
+                'action': 'query',
+                'titles': '版本新增内容',
+                'prop': 'revisions',
+                'rvprop': 'content',
+                'rvslots': 'main',
+                'format': 'json',
+            },
+            timeout=BWIKI_TIMEOUT,
+        )
+        data = resp.json()
+        if not isinstance(data, dict):
+            return None
+        pages = data.get('query', {}).get('pages', {})
+        if not isinstance(pages, dict):
+            return None
+        for pid, pinfo in pages.items():
+            if str(pid) == '-1' or not isinstance(pinfo, dict) or 'missing' in pinfo:
+                continue
+            revs = pinfo.get('revisions', [])
+            if not revs or not isinstance(revs[0], dict):
+                continue
+            wt = revs[0].get('slots', {}).get('main', {}).get('*', '')
+            upcoming = parse_bwiki_upcoming_versions(wt, base_ver_tuple)
+            if upcoming:
+                chosen = upcoming[0]
+                print(f"  🌐 Bwiki 輔助偵測到下一版本：{chosen['version']}（預估日期：{chosen['date'] or '未公布'}）")
+                return chosen
+        return None
+    except Exception:
+        return None
+
+
+def fetch_fandom_next_version(session, base_ver_tuple):
+    """備援查詢 Fandom Wiki Version/<base> 的 |next = 與 Category:Upcoming Versions"""
+    if session is None or not base_ver_tuple:
+        return None
+    candidates = {}
+    try:
+        curr_title = f"Version/{base_ver_tuple[0]}.{base_ver_tuple[1]}"
+        pages = _fetch_wiki_pages_content(session, [curr_title], with_redirects=True)
+        curr_content = pages.get(curr_title, {}).get('content', '')
+        m_next = re.search(r'\|\s*next\s*=\s*([^\n|}]+)', curr_content, re.IGNORECASE)
+        if m_next:
+            raw_next = clean_wikitext_value(m_next.group(1))
+            vt = _parse_ver_tuple(raw_next)
+            if vt and vt > base_ver_tuple:
+                candidates[vt] = {'version': f"{vt[0]}.{vt[1]}", 'ver_tuple': vt, 'date': None}
+    except Exception:
+        pass
+
+    try:
+        up_vers = _query_wiki_list(session, 'categorymembers', {
+            'cmtitle': 'Category:Upcoming Versions',
+            'cmlimit': 10,
+        })
+        for item in up_vers:
+            if not isinstance(item, dict):
+                continue
+            vt = _parse_ver_tuple(item.get('title', ''))
+            if vt and vt > base_ver_tuple and vt not in candidates:
+                candidates[vt] = {'version': f"{vt[0]}.{vt[1]}", 'ver_tuple': vt, 'date': None}
+    except Exception:
+        pass
+
+    if not candidates:
+        return None
+    first_vt = min(candidates.keys())
+    chosen = candidates[first_vt]
+    try:
+        next_title = f"Version/{chosen['version']}"
+        next_pages = _fetch_wiki_pages_content(session, [next_title], with_redirects=True)
+        next_content = next_pages.get(next_title, {}).get('content', '')
+        if next_content:
+            chosen['date'] = extract_event_start_date(next_content)
+    except Exception:
+        pass
+    print(f"  🌐 Fandom 備援偵測到下一版本：{chosen['version']}（預估日期：{chosen['date'] or '未公布'}）")
+    return chosen
+
+
+def _parse_upcoming_characters(session, next_p, existing_schedules, fetch_status=None):
     """
     2. 探測官方前瞻角色 (Category:Upcoming Characters)
-    回傳: (upcoming_schedules_增量)
+    排除免費主角（開拓者 / Trailblazer）與常駐 5 星角色。
+    回傳: upcoming_schedules_增量
     """
     schedules = []
     try:
@@ -806,11 +1011,19 @@ def _parse_upcoming_characters(session, next_p, existing_schedules):
             'cmlimit': 20,
             'format': 'json'
         }, timeout=REQUEST_TIMEOUT).json()
+        if not isinstance(up_res, dict):
+            if isinstance(fetch_status, dict):
+                fetch_status['ok'] = False
+            return schedules
         up_titles = [m['title'] for m in up_res.get('query', {}).get('categorymembers', [])]
+        if isinstance(fetch_status, dict):
+            fetch_status['ok'] = True
 
         existing_names = {s.get('en_name') for s in (existing_schedules or []) if s.get('en_name')}
         existing_sanitized = {sanitize_name(name) for name in existing_names}
         for title in up_titles:
+            if is_standard_five_star(title):
+                continue
             if title in existing_names or sanitize_name(title) in existing_sanitized:
                 continue
             schedules.append({
@@ -820,6 +1033,8 @@ def _parse_upcoming_characters(session, next_p, existing_schedules):
                 'is_preview': True
             })
     except Exception as e:
+        if isinstance(fetch_status, dict):
+            fetch_status['ok'] = False
         print(f"  ⚠️ 探測前瞻角色時發生微小異常: {e}")
     return schedules
 
@@ -829,6 +1044,7 @@ def _parse_collaboration_events(session, max_ver):
     回傳: (upcoming_schedules_增量, 更新後的 max_ver)
     """
     schedules = []
+    max_vt = max_ver if isinstance(max_ver, tuple) else _parse_ver_tuple(str(max_ver))
     try:
         collab_res = session.get(WIKI_API_URL, params={
             'action': 'query',
@@ -861,9 +1077,9 @@ def _parse_collaboration_events(session, max_ver):
                         m_ver = RE_UPCOMING_VERSION_2.search(wt)
 
                     if m_ver:
-                        ver_val = float(m_ver.group(1))
-                        if ver_val > max_ver:
-                            max_ver = ver_val
+                        ver_vt = _parse_ver_tuple(m_ver.group(1))
+                        if ver_vt and (max_vt is None or ver_vt > max_vt):
+                            max_vt = ver_vt
 
                         # 提取登場聯動角色
                         chars = RE_UPCOMING_CHARS.findall(wt)
@@ -878,43 +1094,122 @@ def _parse_collaboration_events(session, max_ver):
                                     })
     except Exception as e:
         print(f"  ⚠️ 探測聯動情報時發生微小異常: {e}")
-    return schedules, max_ver
+    return schedules, (max_vt if isinstance(max_ver, tuple) else (float(f"{max_vt[0]}.{max_vt[1]}") if max_vt else max_ver))
 
-def fetch_fandom_upcoming_characters_and_patches(session, base_patch, base_date, official_schedules=None):
+def fetch_fandom_upcoming_characters_and_patches(
+    session, base_patch, base_date, official_schedules=None, existing_patches=None, fetch_status=None
+):
     """
     🔮 全自動探測 Fandom Wiki 官方前瞻預告與未來合作角色。
     零字典設計：所有名稱、命途、屬性皆直接由 Wiki 原生 Wikitext 動態提取。
+    跨大版本偵測優先順序：Bwiki「版本新增内容」➡️ Fandom Version/<curr> 與 Upcoming Versions ➡️ 既有預覽槽位繼承（±14天）➡️ +0.1 推估。
     """
     print("\n🔮 正在自動探測 Fandom Wiki 官方前瞻預告與未來角色...")
     upcoming_schedules = []
+
+    base_vt = _parse_ver_tuple(base_patch) or (4, 6)
+    default_next_vt = (base_vt[0], base_vt[1] + 1)
+
+    def _add_days(date_str, days=21):
+        try:
+            dt = datetime.strptime(date_str, '%y/%m/%d')
+            return (dt + timedelta(days=days)).strftime('%y/%m/%d')
+        except Exception:
+            return date_str
+
+    def _infer_default_next_major_start_date():
+        m = re.match(r'^(\d+)\.(\d+)([上下中])$', base_patch)
+        if not m:
+            return _add_days(base_date, 21)
+        return _add_days(base_date, 42 if m.group(3) in ('上', '中') else 21)
+
+    def _resolve_next_major_override():
+        detected = fetch_bwiki_next_version(session, base_vt)
+        if not detected:
+            detected = fetch_fandom_next_version(session, base_vt)
+        if detected:
+            start_d = detected.get('date') or _infer_default_next_major_start_date()
+            return {
+                'version': detected['version'],
+                'ver_tuple': detected['ver_tuple'],
+                'start_date': start_d,
+                'second_date': _add_days(start_d, 21),
+            }
+
+        # 第三層防回彈：若 Bwiki 與 Fandom 暫未回傳新版，且既有預覽版本在預設跨版日 ±14 天內存在更高版號（如 5.0上），直接繼承
+        if existing_patches:
+            default_start_str = _infer_default_next_major_start_date()
+            try:
+                default_start_dt = datetime.strptime(default_start_str, '%y/%m/%d')
+            except Exception:
+                default_start_dt = None
+            if default_start_dt:
+                anchored = []
+                for ep in existing_patches:
+                    if not isinstance(ep, dict) or not ep.get('isPreview'):
+                        continue
+                    ep_name = ep.get('patch', '')
+                    if not ep_name.endswith('上'):
+                        continue
+                    ep_vt = _parse_ver_tuple(ep_name)
+                    if not ep_vt or ep_vt <= default_next_vt:
+                        continue
+                    ep_date = normalize_patch_date(ep.get('date'))
+                    if not ep_date:
+                        continue
+                    try:
+                        ep_dt = datetime.strptime(ep_date, '%y/%m/%d')
+                    except Exception:
+                        continue
+                    diff_days = abs((ep_dt - default_start_dt).days)
+                    if diff_days <= 14:
+                        anchored.append((ep_vt, ep_date, diff_days))
+                if anchored:
+                    anchored.sort(key=lambda x: (x[2], x[0]))
+                    anc_vt, anc_start_date, _ = anchored[0]
+                    anc_ver_str = f"{anc_vt[0]}.{anc_vt[1]}"
+                    second_d = None
+                    for ep in existing_patches:
+                        if isinstance(ep, dict) and ep.get('patch') == f"{anc_ver_str}下":
+                            second_d = normalize_patch_date(ep.get('date'))
+                            break
+                    print(f"  ⚓ 沿用既有高版號預覽槽位：{anc_ver_str}上 ({anc_start_date})，防止跨大版本回彈")
+                    return {
+                        'version': anc_ver_str,
+                        'ver_tuple': anc_vt,
+                        'start_date': anc_start_date,
+                        'second_date': second_d or _add_days(anc_start_date, 21),
+                    }
+        return None
+
+    next_major_override = _resolve_next_major_override()
 
     def get_next_patch_and_date(current_patch, current_date_str):
         m = re.match(r'^(\d+)\.(\d+)([上下中])$', current_patch)
         if not m:
             return None, None
         major, minor, phase = int(m.group(1)), int(m.group(2)), m.group(3)
+        curr_vt = (major, minor)
         if phase in ('上', '中'):
-            next_p = f"{major}.{minor}下"
-        else:
-            next_p = f"{major}.{minor + 1}上"
+            if next_major_override and curr_vt == next_major_override['ver_tuple'] and phase == '上':
+                return f"{major}.{minor}下", next_major_override['second_date']
+            return f"{major}.{minor}下", _add_days(current_date_str, 21)
 
-        try:
-            dt = datetime.strptime(current_date_str, '%y/%m/%d')
-            next_dt = dt + timedelta(days=21)
-            next_d_str = next_dt.strftime('%y/%m/%d')
-        except Exception:
-            next_d_str = current_date_str
-        return next_p, next_d_str
+        if next_major_override and curr_vt == base_vt:
+            return f"{next_major_override['version']}上", next_major_override['start_date']
+        return f"{major}.{minor + 1}上", _add_days(current_date_str, 21)
 
-    max_ver = float(re.sub(r'[上下中]$', '', base_patch)) if re.match(r'^\d+\.\d+', base_patch) else 4.6
+    max_vt = base_vt
+    if next_major_override and next_major_override['ver_tuple'] > max_vt:
+        max_vt = next_major_override['ver_tuple']
 
-    collab_schedules, max_ver = _parse_collaboration_events(session, max_ver)
+    collab_schedules, max_vt = _parse_collaboration_events(session, max_vt)
     upcoming_schedules.extend(collab_schedules)
 
     # 2. 探測官方前瞻角色 (Category:Upcoming Characters)，排除已存在於正式 Warp/List 或聯動清單的角色
     next_p, next_d = get_next_patch_and_date(base_patch, base_date)
     known_for_upcoming = list(upcoming_schedules) + list(official_schedules or [])
-    new_upcoming = _parse_upcoming_characters(session, next_p, known_for_upcoming)
+    new_upcoming = _parse_upcoming_characters(session, next_p, known_for_upcoming, fetch_status=fetch_status)
     upcoming_schedules.extend(new_upcoming)
 
     # 3. 依最大版本號自動推算補齊所有預覽版本節點
@@ -926,8 +1221,10 @@ def fetch_fandom_upcoming_characters_and_patches(session, base_patch, base_date,
             break
         gen_patches.append({'patch': curr_p, 'date': curr_d, 'isPreview': True})
         m_p = re.match(r'^(\d+\.\d+)下$', curr_p)
-        if m_p and float(m_p.group(1)) >= max_ver:
-            break
+        if m_p:
+            curr_down_vt = _parse_ver_tuple(m_p.group(1))
+            if curr_down_vt and max_vt and curr_down_vt >= max_vt:
+                break
         if len(gen_patches) >= 8:
             break
 
@@ -1075,22 +1372,43 @@ def query_wiki_character_pages_batch(char_names, session):
         return results
 
     for name in char_names:
-        results[name] = {"cht_name": None, "path": None, "elem": None}
+        results[name] = {
+            "cht_name": None,
+            "path": None,
+            "elem": None,
+            "rarity": None,
+            "canonical_title": None,
+            "cht_aliases": [],
+        }
 
     pages_map = _fetch_wiki_pages_content(session, list(set(char_names)), with_redirects=True)
     for original_name, page_entry in pages_map.items():
         content = page_entry.get("content", "")
-        info = {"cht_name": None, "path": None, "elem": None}
+        canonical_title = page_entry.get("title") or None
+        info = {
+            "cht_name": None,
+            "path": None,
+            "elem": None,
+            "rarity": None,
+            "canonical_title": canonical_title,
+            "cht_aliases": [],
+        }
 
         matches = re.findall(r'\|((\d+_)?(zht|zh[-_]?(?:tw|hk)))\s*=\s*([^\n\|\}]+)', content, re.IGNORECASE)
         if not matches:
             matches = re.findall(r'\|((\d+_)?(zhs|zh))\s*=\s*([^\n\|\}]+)', content, re.IGNORECASE)
 
         name_dict = {}
+        aliases = []
         for full_k, prefix, lang, val in matches:
-            cleaned_val = clean_wikitext_value(val)
+            cleaned_val = re.sub(r'<ref\b[^>]*>.*?</ref>|<ref\b[^>]*/\s*>', '', val, flags=re.IGNORECASE | re.DOTALL)
+            cleaned_val = clean_wikitext_value(cleaned_val)
             if cleaned_val:
                 name_dict[full_k.lower()] = cleaned_val
+                if cleaned_val not in aliases:
+                    aliases.append(cleaned_val)
+
+        info["cht_aliases"] = aliases
 
         n1 = name_dict.get('1_zht') or name_dict.get('1_zhs')
         n2 = name_dict.get('2_zht') or name_dict.get('2_zhs')
@@ -1117,6 +1435,20 @@ def query_wiki_character_pages_batch(char_names, session):
         if m_elem:
             info["elem"] = clean_wikitext_value(m_elem.group(1))
 
+        # 解析星級（僅在明確解析出 1~5 整數時回填，空白 / TBA / Unknown 保持 None 防止誤殺新角）
+        rarity_source = re.sub(r'<!--.*?-->', '', content, flags=re.DOTALL)
+        rarity_source = re.sub(r'<ref\b[^>]*>.*?</ref>|<ref\b[^>]*/\s*>', '', rarity_source, flags=re.IGNORECASE | re.DOTALL)
+        m_rarity = re.search(r'\|\s*rarity\s*=\s*([^\n\|\}]+)', rarity_source, re.IGNORECASE)
+        if m_rarity:
+            raw_rarity = m_rarity.group(1).strip()
+            m_icon_star = re.search(r'\{\{\s*Icon/Stars\s*\|\s*([1-5])\s*\}\}', raw_rarity, re.IGNORECASE)
+            if m_icon_star:
+                info["rarity"] = int(m_icon_star.group(1))
+            else:
+                m_num_star = re.search(r'\b([1-5])\b', raw_rarity)
+                if m_num_star:
+                    info["rarity"] = int(m_num_star.group(1))
+
         results[original_name] = info
 
     return results
@@ -1124,23 +1456,51 @@ def query_wiki_character_pages_batch(char_names, session):
 
 def query_wiki_character_page(char_name, session):
     """單筆查詢 Wiki 角色頁面，內部直接複用批次查詢邏輯"""
+    default_info = {
+        "cht_name": None,
+        "path": None,
+        "elem": None,
+        "rarity": None,
+        "canonical_title": None,
+        "cht_aliases": [],
+    }
     if not char_name:
-        return {"cht_name": None, "path": None, "elem": None}
-    return query_wiki_character_pages_batch([char_name], session).get(
-        char_name, {"cht_name": None, "path": None, "elem": None}
-    )
+        return default_info
+    return query_wiki_character_pages_batch([char_name], session).get(char_name, default_info)
 
 
 def extract_zht_official_name(wikitext):
-    """從 Fandom {{Other Languages}} 抽取繁中正式譯名（|zht 或 |zh-tw）"""
+    """從 Fandom {{Other Languages}} 抽取繁中正式譯名（|zht、|1_zht 或 |zh-tw）"""
     if not wikitext:
         return None
-    m = re.search(r'\|\s*(?:zht|zh[-_]tw)[ \t]*=[ \t]*([^\r\n|\}]+)', wikitext, re.IGNORECASE)
+    m = re.search(r'\|\s*(?:\d+_)?(?:zht|zh[-_]tw)[ \t]*=[ \t]*([^\r\n|\}]+)', wikitext, re.IGNORECASE)
     if not m:
         return None
-    val = clean_wikitext_value(m.group(1))
+    val = re.sub(r'<ref\b[^>]*>.*?</ref>|<ref\b[^>]*/\s*>', '', m.group(1), flags=re.IGNORECASE | re.DOTALL)
+    val = clean_wikitext_value(val)
     val = re.sub(r'<[^>]+>', '', val).strip()
     return val or None
+
+
+def resolve_unknown_path_via_wiki(raw_path, session):
+    """第三層零字典命途翻譯備援：向 Fandom Wiki 查詢 [<英文>, The <英文>, Path/<英文>] 的 |zht 譯名"""
+    norm = normalize_path_name(raw_path)
+    if not norm or norm == UNKNOWN_LABEL or contains_cjk(norm) or session is None:
+        return norm
+    candidates = [norm, f"The {norm}", f"Path/{norm}"]
+    try:
+        pages_map = _fetch_wiki_pages_content(session, candidates, with_redirects=True)
+    except Exception:
+        return norm
+    for cand in candidates:
+        page_entry = pages_map.get(cand)
+        if not isinstance(page_entry, dict):
+            continue
+        zht = extract_zht_official_name(page_entry.get("content", ""))
+        if zht and contains_cjk(zht):
+            register_dynamic_path_mapping(norm, zht)
+            return zht
+    return norm
 
 
 def extract_event_start_date(wikitext, fallback_title=""):
@@ -2379,14 +2739,25 @@ def _generate_summary_and_save(
 
 def _build_char_lookup_context(chars, en_data, cht_data):
     """建立角色匹配索引（供主合併流程與強化排程套用共同複用）"""
-    sanitized_en_dict = {sanitize_name(info.get("name", "")): cid for cid, info in en_data.items()}
+    sanitized_en_dict = {
+        sanitize_name(info.get("name", "")): cid
+        for cid, info in en_data.items()
+        if sanitize_name(info.get("name", ""))
+    }
+    by_sanitized = {}
+    for c in chars:
+        if c.get('name'):
+            s_name = sanitize_name(c.get('name', ''))
+            if s_name:
+                by_sanitized[s_name] = c
     return {
+        'chars': chars,
         'en_data': en_data,
         'cht_data': cht_data,
         'sanitized_en_dict': sanitized_en_dict,
         'by_cid': {c['cid']: c for c in chars if c.get('cid')},
         'by_name': {c['name']: c for c in chars if c.get('name')},
-        'by_sanitized': {sanitize_name(c.get('name', '')): c for c in chars if c.get('name')},
+        'by_sanitized': by_sanitized,
         'by_cjk': {
             normalize_cjk_name(c.get('name', '')): c
             for c in chars
@@ -2395,19 +2766,58 @@ def _build_char_lookup_context(chars, en_data, cht_data):
     }
 
 
-def _find_matched_char(en_name, target_cid, target_name, ctx):
-    """依名稱、清理後英名、簡繁歸一名稱與 CID 匹配現有角色"""
+def _find_matched_char(en_name, target_cid, target_name, ctx, wiki_info=None, valid_srr_cids=None):
+    """依名稱、清理後英名、簡繁歸一名稱、CID、Wiki 別名／重定向與未驗證舊角主名保底匹配現有角色"""
     if target_name in ctx['by_name']:
         return ctx['by_name'][target_name]
     sanitized_en = sanitize_name(en_name)
-    if sanitized_en in ctx['by_sanitized']:
+    if sanitized_en and sanitized_en in ctx['by_sanitized']:
         return ctx['by_sanitized'][sanitized_en]
     if contains_cjk(target_name):
         norm_cjk = normalize_cjk_name(target_name)
-        if norm_cjk in ctx['by_cjk']:
+        if norm_cjk and norm_cjk in ctx['by_cjk']:
             return ctx['by_cjk'][norm_cjk]
     if target_cid and target_cid in ctx['by_cid']:
         return ctx['by_cid'][target_cid]
+
+    # Wiki 重定向正式頁名與多別名匹配（防改名雙胞胎，如 Ellen / 艾蓮•喬）
+    if isinstance(wiki_info, dict):
+        canonical_title = wiki_info.get('canonical_title')
+        if canonical_title:
+            if canonical_title in ctx['by_name']:
+                return ctx['by_name'][canonical_title]
+            san_canon = sanitize_name(canonical_title)
+            if san_canon and san_canon in ctx['by_sanitized']:
+                return ctx['by_sanitized'][san_canon]
+        for alias in (wiki_info.get('cht_aliases') or []):
+            if not alias:
+                continue
+            if alias in ctx['by_name']:
+                return ctx['by_name'][alias]
+            if contains_cjk(alias):
+                norm_alias = normalize_cjk_name(alias)
+                if norm_alias and norm_alias in ctx['by_cjk']:
+                    return ctx['by_cjk'][norm_alias]
+
+    # 未驗證舊紀錄主名保底層（僅限 isPreview 或 cid 不在 StarRailRes 內的紀錄，且唯一命中時才合併）
+    if valid_srr_cids and contains_cjk(target_name) and len(normalize_cjk_name(target_name)) >= 2:
+        t_head = normalize_cjk_name(str(target_name).split('•')[0])
+        t_norm = normalize_cjk_name(target_name)
+        candidates = []
+        for c in (ctx.get('chars') or []):
+            c_cid = str(c.get('cid') or '').strip()
+            if not c.get('isPreview') and c_cid in valid_srr_cids:
+                continue
+            c_name = str(c.get('name') or '').strip()
+            if not c_name or not contains_cjk(c_name):
+                continue
+            c_head = normalize_cjk_name(c_name.split('•')[0])
+            c_norm = normalize_cjk_name(c_name)
+            if c_head == t_norm or t_head == c_norm:
+                candidates.append(c)
+        if len(candidates) == 1:
+            return candidates[0]
+
     return None
 
 
@@ -2419,13 +2829,127 @@ def _register_char_in_context(char, ctx):
         ctx['by_cid'][cid] = char
     if name:
         ctx['by_name'][name] = char
-        ctx['by_sanitized'][sanitize_name(name)] = char
+        s_name = sanitize_name(name)
+        if s_name:
+            ctx['by_sanitized'][s_name] = char
         if contains_cjk(name):
             ctx['by_cjk'][normalize_cjk_name(name)] = char
 
 
-def _merge_characters(original_chars, all_incoming_schedules, session):
-    """合併角色清單與排程"""
+def _resolve_char_rarity(target_cid, cht_data, en_name, wiki_char_cache):
+    """解析角色星級（優先 StarRailRes，次讀 Wiki 快取；未知回傳 None）"""
+    if target_cid and isinstance(cht_data, dict):
+        srr_info = cht_data.get(target_cid)
+        if isinstance(srr_info, dict) and srr_info.get('rarity') is not None:
+            raw_r = srr_info.get('rarity')
+            if isinstance(raw_r, int) and 1 <= raw_r <= 5:
+                return raw_r
+            m = re.fullmatch(r'\s*([1-5])\s*', str(raw_r))
+            if m:
+                return int(m.group(1))
+    w_info = wiki_char_cache.get(en_name) if isinstance(wiki_char_cache, dict) else None
+    if isinstance(w_info, dict) and isinstance(w_info.get('rarity'), int):
+        return w_info['rarity']
+    return None
+
+
+def _pick_replacement_preview_patch(old_patch, valid_patch_names):
+    """將已淘汰的預覽版號依階段（上／中／下）遷移至 valid_patch_names 中最高有效版本"""
+    if not valid_patch_names:
+        return None
+    m = re.match(r'^(\d+)\.(\d+)([上下中])$', str(old_patch or ''))
+    target_phase = m.group(3) if m else '上'
+    parsed = []
+    for vp in valid_patch_names:
+        m_vp = re.match(r'^(\d+)\.(\d+)([上下中])$', str(vp))
+        if m_vp:
+            parsed.append(((int(m_vp.group(1)), int(m_vp.group(2))), m_vp.group(3), vp))
+    if not parsed:
+        return None
+    max_vt = max(x[0] for x in parsed)
+    for vt, ph, vp in parsed:
+        if vt == max_vt and ph == target_phase:
+            return vp
+    for vt, ph, vp in parsed:
+        if vt == max_vt and ph == '上':
+            return vp
+    return None
+
+
+def _migrate_char_retired_patches(char, valid_patch_names):
+    """確保留存之預覽角色身上所有版號皆存在於 valid_patch_names，防門檻 4 熔斷"""
+    if not valid_patch_names or not isinstance(char, dict):
+        return
+    if isinstance(char.get('runs'), list):
+        new_runs = []
+        for r in char['runs']:
+            target = r if r in valid_patch_names else _pick_replacement_preview_patch(r, valid_patch_names)
+            if target and target not in new_runs:
+                new_runs.append(target)
+        char['runs'] = new_runs
+
+    collab_p = char.get('isCollab')
+    if isinstance(collab_p, str) and collab_p and collab_p not in valid_patch_names:
+        repl = _pick_replacement_preview_patch(collab_p, valid_patch_names)
+        if repl:
+            char['isCollab'] = repl
+        else:
+            char.pop('isCollab', None)
+
+    term = char.get('term')
+    if isinstance(term, dict) and term.get('patch') and term['patch'] not in valid_patch_names:
+        repl = _pick_replacement_preview_patch(term['patch'], valid_patch_names)
+        if repl:
+            term['patch'] = repl
+        else:
+            char.pop('term', None)
+
+    if isinstance(char.get('terms'), list):
+        new_terms = []
+        for t_entry in char['terms']:
+            if not isinstance(t_entry, dict):
+                continue
+            p = t_entry.get('patch')
+            if p and p not in valid_patch_names:
+                repl = _pick_replacement_preview_patch(p, valid_patch_names)
+                if repl:
+                    t_entry = dict(t_entry)
+                    t_entry['patch'] = repl
+                    new_terms.append(t_entry)
+            else:
+                new_terms.append(t_entry)
+        char['terms'] = new_terms
+
+    if isinstance(char.get('buffs'), list):
+        old_bt = char.get('buffTypes') if isinstance(char.get('buffTypes'), dict) else {}
+        new_buffs = []
+        new_bt = {}
+        for bp in char['buffs']:
+            if isinstance(bp, dict):
+                new_buffs.append(bp)
+                continue
+            if bp in valid_patch_names:
+                new_buffs.append(bp)
+                if bp in old_bt:
+                    new_bt[bp] = old_bt[bp]
+            else:
+                repl = _pick_replacement_preview_patch(bp, valid_patch_names)
+                if repl and repl not in new_buffs:
+                    new_buffs.append(repl)
+                    if bp in old_bt:
+                        new_bt[repl] = old_bt[bp]
+        char['buffs'] = new_buffs
+        if 'buffTypes' in char:
+            if new_bt:
+                char['buffTypes'] = new_bt
+            else:
+                char.pop('buffTypes', None)
+
+
+def _merge_characters(
+    original_chars, all_incoming_schedules, session, valid_patch_names=None, prune_stale_previews=False
+):
+    """合併角色清單與排程（支援 StarRailRes 權威覆蓋、Wiki 別名防雙胞胎、前瞻星級過濾與過期預覽淘汰）"""
     en_data, cht_data = fetch_starrailres_data(session)
     wiki_char_cache = {}
 
@@ -2433,9 +2957,15 @@ def _merge_characters(original_chars, all_incoming_schedules, session):
     merged_chars = json.loads(json.dumps(original_chars))
     originally_preview_char_ids = {id(c) for c in merged_chars if c.get('isPreview')}
     reset_preview_char_ids = set()
+    visited_char_ids = set()
 
     ctx = _build_char_lookup_context(merged_chars, en_data, cht_data)
     sanitized_en_dict = ctx['sanitized_en_dict']
+    valid_srr_cids = set(cht_data.keys()) if isinstance(cht_data, dict) else set()
+    has_unverified_chars = any(
+        c.get('isPreview') or (valid_srr_cids and str(c.get('cid') or '').strip() not in valid_srr_cids)
+        for c in merged_chars
+    )
 
     new_chars_added = []
     runs_added_log = []
@@ -2447,10 +2977,17 @@ def _merge_characters(original_chars, all_incoming_schedules, session):
         en_name = sched['en_name']
 
         # We only need to check what the local info will be
-        _, target_name, path, elem = resolve_local_character_info(en_name, en_data, cht_data, sanitized_en_dict)
+        local_cid, target_name, path, elem = resolve_local_character_info(en_name, en_data, cht_data, sanitized_en_dict)
+        in_srr = bool(local_cid and local_cid in valid_srr_cids)
 
-        # If any of the conditions for Wiki fallback are met, we add it to the batch
-        if target_name == en_name or not contains_cjk(target_name) or path == "未知" or elem == "未知":
+        needs_fallback = target_name == en_name or not contains_cjk(target_name) or path == "未知" or elem == "未知"
+        needs_preview_rarity = bool(sched.get('is_preview') and not in_srr)
+        needs_alias_check = bool(
+            has_unverified_chars
+            and not is_standard_five_star(en_name, local_cid)
+            and _find_matched_char(en_name, local_cid, target_name, ctx) is None
+        )
+        if needs_fallback or needs_preview_rarity or needs_alias_check:
             needed_wiki_chars.append(en_name)
 
     # Batch query Fandom Wiki and populate the cache
@@ -2469,28 +3006,79 @@ def _merge_characters(original_chars, all_incoming_schedules, session):
         target_cid, target_name, path, elem = enrich_character_info(
             en_name, en_data, cht_data, wiki_char_cache, session, sanitized_en_dict
         )
+        from_starrailres = bool(target_cid and isinstance(cht_data, dict) and target_cid in cht_data)
 
-        matched_char = _find_matched_char(en_name, target_cid, target_name, ctx)
+        # 前瞻過濾：排除免費主角、常駐 5 星與明確非 5 星（如 4 星）角色
+        if is_preview:
+            if is_standard_five_star(en_name, target_cid) or is_standard_five_star(target_name, target_cid):
+                print(f"  ⏭️ 前瞻過濾略過主角／常駐角色：{target_name} ({en_name})")
+                continue
+            rarity = _resolve_char_rarity(target_cid, cht_data, en_name, wiki_char_cache)
+            if rarity is not None and rarity != 5:
+                print(f"  ⏭️ 前瞻過濾略過非 5 星角色：{target_name} ({en_name}, {rarity}★)")
+                continue
+
+        # 第三層零字典命途備援：僅在命途仍為英文／非中文字時才查詢 Wiki
+        if path != UNKNOWN_LABEL and not contains_cjk(path):
+            path = resolve_unknown_path_via_wiki(path, session)
+
+        wiki_info = wiki_char_cache.get(en_name)
+        matched_char = _find_matched_char(
+            en_name, target_cid, target_name, ctx, wiki_info=wiki_info, valid_srr_cids=valid_srr_cids
+        )
 
         if matched_char:
+            visited_char_ids.add(id(matched_char))
             was_originally_preview = id(matched_char) in originally_preview_char_ids
+            old_name = matched_char.get('name', '')
+            old_cid = str(matched_char.get('cid') or '').strip()
+            old_cid_valid = bool(old_cid and isinstance(cht_data, dict) and old_cid in cht_data)
 
-            # 升級名稱
-            if (matched_char.get('name') != target_name and target_name != en_name
-                    and not contains_cjk(matched_char.get('name', '')) and contains_cjk(target_name)):
-                name_upgraded_log.append(f"{matched_char['name']} ➡️ {target_name}")
+            # 升級／扶正名稱（保護已轉正且具合法 StarRailRes CID 的既有中文簡稱，如 1112 托帕）
+            should_upgrade_non_cjk = (
+                old_name != target_name and target_name != en_name
+                and not contains_cjk(old_name) and contains_cjk(target_name)
+            )
+            should_promote_official_name = (
+                from_starrailres
+                and (was_originally_preview or not old_cid_valid)
+                and old_name != target_name
+                and contains_cjk(target_name)
+            )
+            if should_upgrade_non_cjk or should_promote_official_name:
+                if old_name and ctx['by_name'].get(old_name) is matched_char:
+                    ctx['by_name'].pop(old_name, None)
+                name_upgraded_log.append(f"{old_name} ➡️ {target_name}")
                 matched_char['name'] = target_name
+                _register_char_in_context(matched_char, ctx)
 
-            # 補全 CID（並同步更新查找索引）
-            if target_cid and (not matched_char.get('cid') or matched_char.get('name') == target_name):
+            # 補全或扶正 CID（並同步更新查找索引）
+            if from_starrailres and old_cid != target_cid and (
+                not old_cid or not old_cid_valid or matched_char.get('name') == target_name
+            ):
+                if old_cid and ctx['by_cid'].get(old_cid) is matched_char:
+                    ctx['by_cid'].pop(old_cid, None)
+                matched_char['cid'] = target_cid
+                _register_char_in_context(matched_char, ctx)
+            elif target_cid and (not matched_char.get('cid') or matched_char.get('name') == target_name):
                 matched_char['cid'] = target_cid
                 _register_char_in_context(matched_char, ctx)
 
-            # 補全命途/屬性
-            if matched_char.get('path') in ["未知", "", None] and path != "未知":
-                matched_char['path'] = path
-            if matched_char.get('elem') in ["未知", "", None] and elem != "未知":
-                matched_char['elem'] = elem
+            # 命途／屬性權威覆蓋（StarRailRes 正式解包 > Wiki 前瞻推測／歷史誤植）
+            if from_starrailres:
+                if path != UNKNOWN_LABEL and matched_char.get('path') != path:
+                    print(f"  🔧 StarRailRes 校正 [{matched_char.get('name')}] 命途：{matched_char.get('path')} ➡️ {path}")
+                    matched_char['path'] = path
+                if elem != UNKNOWN_LABEL and matched_char.get('elem') != elem:
+                    print(f"  🔧 StarRailRes 校正 [{matched_char.get('name')}] 屬性：{matched_char.get('elem')} ➡️ {elem}")
+                    matched_char['elem'] = elem
+            else:
+                if (matched_char.get('path') in ["未知", "", None] and path != "未知") or (
+                    matched_char.get('path') and not contains_cjk(str(matched_char.get('path'))) and contains_cjk(path)
+                ):
+                    matched_char['path'] = path
+                if matched_char.get('elem') in ["未知", "", None] and elem != "未知":
+                    matched_char['elem'] = elem
 
             # 預覽狀態同步：若官方正式實裝上線，移除預覽標記
             if not is_preview and matched_char.get('isPreview'):
@@ -2544,8 +3132,25 @@ def _merge_characters(original_chars, all_incoming_schedules, session):
                 apply_buff_marker(new_char, run, buff_type)
 
             merged_chars.append(new_char)
+            visited_char_ids.add(id(new_char))
             _register_char_in_context(new_char, ctx)
             new_chars_added.append(f"{target_name} ({path}/{elem}) ➡️ {run}" + (f"【{buff_type}】" if buff_type else ""))
+
+    # 淘汰已被排除／過期的舊預覽角色（僅在成功完成前瞻探測時執行，防止網路瞬斷誤刪）
+    if prune_stale_previews:
+        kept_chars = []
+        for c in merged_chars:
+            if id(c) in originally_preview_char_ids and c.get('isPreview') and id(c) not in visited_char_ids:
+                print(f"  🧹 移除過期／無效預覽角色：[{c.get('name')}]")
+                continue
+            kept_chars.append(c)
+        merged_chars = kept_chars
+
+    # 確保留存的預覽角色身上無已淘汰幽靈版號（防門檻 4 熔斷）
+    if valid_patch_names:
+        for c in merged_chars:
+            if c.get('isPreview'):
+                _migrate_char_retired_patches(c, valid_patch_names)
 
     return merged_chars, new_chars_added, runs_added_log, name_upgraded_log
 
@@ -2735,9 +3340,26 @@ def _merge_patches(original_patches, all_incoming_patches):
     current_patch_name = original_patches[current_patch_idx]['patch'] if original_patches else "無"
     print(f"🕒 當前進行中版本：{current_patch_name}，納入日期自動追蹤校正之版本：{sorted(list(updatable_patch_names))}")
 
+    incoming_patch_names = {p['patch'] for p in all_incoming_patches if p.get('patch')}
+    max_incoming_ver = max(
+        (_parse_ver_tuple(p.get('patch')) for p in all_incoming_patches if _parse_ver_tuple(p.get('patch'))),
+        default=None,
+    )
+
     patches_by_name = {}
     for p in original_patches:
-        patches_by_name[p['patch']] = dict(p)
+        p_name = p['patch']
+        p_vt = _parse_ver_tuple(p_name)
+        if (
+            p.get('isPreview')
+            and p_name not in incoming_patch_names
+            and max_incoming_ver is not None
+            and p_vt is not None
+            and p_vt < max_incoming_ver
+        ):
+            print(f"  🧹 淘汰過期幽靈預覽版本：[{p_name}]")
+            continue
+        patches_by_name[p_name] = dict(p)
 
     new_patches_added = []
     patch_dates_updated_log = []
@@ -2797,8 +3419,14 @@ def execute_auto_update():
     base_patch = wiki_patches[-1]['patch'] if wiki_patches else (original_patches[-1]['patch'] if original_patches else '4.6下')
     base_date = wiki_patches[-1]['date'] if wiki_patches else (original_patches[-1]['date'] if original_patches else '26/10/21')
 
+    upcoming_status = {'ok': False}
     upcoming_schedules, upcoming_patches = fetch_fandom_upcoming_characters_and_patches(
-        session, base_patch, base_date, official_schedules=schedules
+        session,
+        base_patch,
+        base_date,
+        official_schedules=schedules,
+        existing_patches=original_patches,
+        fetch_status=upcoming_status,
     )
 
     # 合併版本清單（優先保留正式版本資訊）
@@ -2825,7 +3453,11 @@ def execute_auto_update():
 
     # 4. 合併角色清單
     merged_chars, new_chars_added, runs_added_log, name_upgraded_log = _merge_characters(
-        original_chars, all_incoming_schedules, session
+        original_chars,
+        all_incoming_schedules,
+        session,
+        valid_patch_names={p['patch'] for p in merged_patches if p.get('patch')},
+        prune_stale_previews=bool(upcoming_status.get('ok')),
     )
 
     # 4.1 自動同步角色強化系統（Novaflare 礪爍新輝／Category:Affinitive Eidolons 奇緣星魂）

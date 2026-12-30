@@ -35,7 +35,7 @@ function getFallbackAvatar(name) {
    - 篩選器選項一律由角色資料動態收集；PATH_ORDER / BUFF_ORDER 只決定已知值的排序。
    - 未註冊圖示或樣式的新值，自動降級為純文字琉璃標章與通用金色徽章。
    ========================================================================== */
-const DEFAULT_PATH_ORDER = ["毀滅", "巡獵", "智識", "同諧", "虛無", "存護", "豐饒", "記憶", "歡愉"];
+const DEFAULT_PATH_ORDER = ["毀滅", "巡獵", "智識", "同諧", "虛無", "存護", "豐饒", "記憶", "歡愉", "終末"];
 const DEFAULT_ELEM_ORDER = ["物理", "火", "冰", "雷", "風", "量子", "虛數", "未知"];
 const DEFAULT_TYPE_ORDER = ["normal", "pool", "shop", "collab"];
 const BUILTIN_TYPE_META = {

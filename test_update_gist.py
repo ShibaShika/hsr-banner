@@ -1679,6 +1679,283 @@ class TestMultiPhaseAndUpcomingGuard(unittest.TestCase):
         self.assertEqual(merged[0]['runs'], ['4.7上', '4.7下'])
 
 
+class TestFinalityAndAutoPipelineUpgrades(unittest.TestCase):
+    def tearDown(self):
+        from update_gist import DYNAMIC_PATH_MAP_LOWER
+        DYNAMIC_PATH_MAP_LOWER.clear()
+
+    def test_path_map_and_core_paths_finality_registration(self):
+        from update_gist import PATH_MAP, CORE_PATHS, normalize_path_name
+        self.assertEqual(PATH_MAP.get('Finality'), '終末')
+        self.assertEqual(PATH_MAP.get('Permanence'), '不朽')
+        self.assertIn('終末', CORE_PATHS)
+        self.assertNotIn('開拓', CORE_PATHS)
+        self.assertEqual(normalize_path_name('Finality'), '終末')
+        self.assertEqual(normalize_path_name('The Finality'), '終末')
+        self.assertEqual(normalize_path_name('Permanence'), '不朽')
+
+    def test_three_layer_path_translation_fallbacks(self):
+        from update_gist import (
+            load_starrailres_paths_map,
+            normalize_path_name,
+            extract_zht_official_name,
+            resolve_unknown_path_via_wiki,
+        )
+        # 第二層：模擬 StarRailRes index_new/cht/paths.json
+        mock_session = MagicMock()
+        mock_session.get.return_value.json.return_value = {
+            'Starcaller': {
+                'id': 'Starcaller',
+                'text': 'The Astral',
+                'name': '星軌',
+                'icon': 'icon/path/AstralIcon.png',
+            }
+        }
+        self.assertEqual(load_starrailres_paths_map(mock_session), 1)
+        self.assertEqual(normalize_path_name('Starcaller'), '星軌')
+        self.assertEqual(normalize_path_name('The Astral'), '星軌')
+        self.assertEqual(normalize_path_name('Astral'), '星軌')
+        self.assertEqual(normalize_path_name('AstralIcon'), '星軌')
+
+        # 第三層：模擬 Fandom Wiki 命途頁面（含 <ref> 註腳且無 Path/ 前綴）
+        self.assertEqual(
+            extract_zht_official_name('|1_zht = 虛空<ref name="note">備註文字</ref>'),
+            '虛空',
+        )
+        wiki_session = MagicMock()
+        wiki_session.get.return_value.json.return_value = {
+            'query': {
+                'pages': {
+                    '99': {
+                        'title': 'Voidness',
+                        'revisions': [{'slots': {'main': {'*': '{{Other Languages\n|zht = 虛空<ref>註解</ref>\n}}'}}}],
+                    }
+                }
+            }
+        }
+        self.assertEqual(resolve_unknown_path_via_wiki('Voidness', wiki_session), '虛空')
+        queried_titles = wiki_session.get.call_args.kwargs['params']['titles']
+        self.assertTrue(queried_titles.startswith('Voidness|The Voidness|Path/Voidness'))
+
+    def test_is_standard_five_star_and_upcoming_filter(self):
+        from update_gist import is_standard_five_star, _parse_upcoming_characters
+        self.assertTrue(is_standard_five_star('Trailblazer'))
+        self.assertTrue(is_standard_five_star('Trailblazer (Finality)'))
+        self.assertTrue(is_standard_five_star('開拓者'))
+        self.assertTrue(is_standard_five_star('開拓者•終末'))
+        self.assertTrue(is_standard_five_star('', '8009'))
+        self.assertTrue(is_standard_five_star('', '8011'))
+        # 嚴禁誤傷限定 SP 角色
+        self.assertFalse(is_standard_five_star('Himeko • Nova', '1510'))
+        self.assertFalse(is_standard_five_star('姬子•啟行', '1510'))
+
+        mock_session = MagicMock()
+        mock_session.get.return_value.json.return_value = {
+            'query': {
+                'categorymembers': [
+                    {'title': 'Trailblazer'},
+                    {'title': 'Firefly • Afterflare'},
+                    {'title': 'Hearthlorn'},
+                ]
+            }
+        }
+        status = {}
+        upcoming = _parse_upcoming_characters(mock_session, '5.0上', [], fetch_status=status)
+        self.assertTrue(status.get('ok'))
+        self.assertEqual([s['en_name'] for s in upcoming], ['Firefly • Afterflare', 'Hearthlorn'])
+
+    @patch('update_gist.fetch_starrailres_data')
+    def test_merge_filters_confirmed_four_star_preview_and_keeps_unknown_rarity(self, mock_starrailres):
+        mock_starrailres.return_value = ({}, {})
+        mock_session = MagicMock()
+        mock_session.get.return_value.json.return_value = {
+            'query': {
+                'pages': {
+                    '1': {
+                        'title': 'FourStarChar',
+                        'revisions': [{'slots': {'main': {'*': '|rarity = 4\n|path = Hunt\n|combatType = Wind\n|zht = 四星新角'}}}],
+                    },
+                    '2': {
+                        'title': 'TbaChar',
+                        'revisions': [{'slots': {'main': {'*': '|rarity = TBA\n|path = Finality\n|combatType = Fire\n|zht = 未知星級新角'}}}],
+                    },
+                }
+            }
+        }
+        incoming = [
+            {'en_name': 'FourStarChar', 'run': '5.0上', 'is_collab': False, 'is_preview': True},
+            {'en_name': 'TbaChar', 'run': '5.0上', 'is_collab': False, 'is_preview': True},
+        ]
+        merged, _, _, _ = _merge_characters([], incoming, mock_session)
+        names = [c['name'] for c in merged]
+        self.assertNotIn('四星新角', names)
+        self.assertIn('未知星級新角', names)
+
+    @patch('update_gist.fetch_starrailres_data')
+    def test_merge_starrailres_override_protects_topaz_and_fixes_cipher_astra_ellen(self, mock_starrailres):
+        mock_starrailres.return_value = (
+            {
+                '1112': {'name': 'Topaz & Numby', 'path': 'Rogue', 'element': 'Fire', 'rarity': 5},
+                '1406': {'name': 'Cipher', 'path': 'Warlock', 'element': 'Quantum', 'rarity': 5},
+                '1515': {'name': 'Astra Yao', 'path': 'Shaman', 'element': 'Quantum', 'rarity': 5},
+                '1514': {'name': 'Ellen', 'path': 'Warrior', 'element': 'Ice', 'rarity': 5},
+            },
+            {
+                '1112': {'name': '托帕&帳帳', 'path': 'Rogue', 'element': 'Fire', 'rarity': 5},
+                '1406': {'name': '賽飛兒', 'path': 'Warlock', 'element': 'Quantum', 'rarity': 5},
+                '1515': {'name': '耀嘉音', 'path': 'Shaman', 'element': 'Quantum', 'rarity': 5},
+                '1514': {'name': '艾蓮', 'path': 'Warrior', 'element': 'Ice', 'rarity': 5},
+            },
+        )
+        original_chars = [
+            {'cid': '1112', 'name': '托帕', 'path': '巡獵', 'elem': '火', 'avatar': '', 'runs': ['1.4下']},
+            {'cid': '1406', 'name': '賽飛兒', 'path': '同諧', 'elem': '量子', 'avatar': '', 'runs': ['3.3下']},
+            {'cid': '1515', 'name': '耀嘉音', 'path': '同諧', 'elem': '物理', 'avatar': '', 'runs': ['4.8上'], 'isPreview': True},
+            {'cid': '1516', 'name': '艾蓮•喬', 'path': '巡獵', 'elem': '冰', 'avatar': '', 'runs': ['4.8上'], 'isPreview': True},
+        ]
+        mock_session = MagicMock()
+        mock_session.get.return_value.json.return_value = {
+            'query': {
+                'pages': {
+                    '500': {
+                        'title': 'Ellen',
+                        'revisions': [{'slots': {'main': {'*': '|1_zht = 艾蓮\n|2_zht = 艾蓮・喬\n|path = Destruction\n|combatType = Ice\n|rarity = 5'}}}],
+                    }
+                }
+            }
+        }
+        incoming = [
+            {'en_name': 'Topaz & Numby', 'run': '1.4下', 'is_collab': False, 'is_preview': False},
+            {'en_name': 'Cipher', 'run': '3.3下', 'is_collab': False, 'is_preview': False},
+            {'en_name': 'Astra Yao', 'run': '4.8上', 'is_collab': False, 'is_preview': False},
+            {'en_name': 'Astra Yao', 'run': '4.8下', 'is_collab': False, 'is_preview': False},
+            {'en_name': 'Ellen', 'run': '4.8上', 'is_collab': False, 'is_preview': False},
+            {'en_name': 'Ellen', 'run': '4.8下', 'is_collab': False, 'is_preview': False},
+        ]
+        merged, _, _, _ = _merge_characters(original_chars, incoming, mock_session)
+        self.assertEqual(len(merged), 4)
+        by_cid = {c['cid']: c for c in merged}
+        self.assertEqual(by_cid['1112']['name'], '托帕')
+        self.assertEqual(by_cid['1406']['path'], '虛無')
+        self.assertEqual(by_cid['1515']['elem'], '量子')
+        self.assertNotIn('isPreview', by_cid['1515'])
+        self.assertIn('1514', by_cid)
+        self.assertNotIn('1516', by_cid)
+        self.assertEqual(by_cid['1514']['name'], '艾蓮')
+        self.assertEqual(by_cid['1514']['path'], '毀滅')
+        self.assertEqual(by_cid['1514']['elem'], '冰')
+        self.assertEqual(by_cid['1514']['runs'], ['4.8上', '4.8下'])
+        self.assertNotIn('isPreview', by_cid['1514'])
+
+    def test_bwiki_parsing_fallback_and_preview_slot_anchoring(self):
+        from update_gist import (
+            parse_bwiki_upcoming_versions,
+            fetch_bwiki_next_version,
+            _merge_patches,
+        )
+        wt = (
+            "{{版本内容|版本数=5.1|更新时间=2027年3月15日|版本标题=}}\n"
+            "{{版本内容|版本数=5.0|更新时间=2027/02/01|版本标题=}}\n"
+            "{{版本内容|版本数=4.8|更新时间=2026.12.23|版本标题=}}\n"
+        )
+        upcoming = parse_bwiki_upcoming_versions(wt, (4, 8))
+        self.assertEqual([u['version'] for u in upcoming], ['5.0', '5.1'])
+        self.assertEqual(upcoming[0]['date'], '27/02/01')
+        self.assertEqual(upcoming[1]['date'], '27/03/15')
+
+        # Bwiki 斷線逾時靜默降級
+        broken_session = MagicMock()
+        broken_session.get.side_effect = RuntimeError('timeout')
+        self.assertIsNone(fetch_bwiki_next_version(broken_session, (4, 8)))
+
+        # Bwiki 與 Fandom 皆失敗時，±14天時間窗仍繼承既有 5.0上 (27/02/01) 與 5.0下 (27/02/22)
+        existing_patches = [
+            {'patch': '4.8下', 'date': '27/01/13'},
+            {'patch': '5.0上', 'date': '27/02/01', 'isPreview': True},
+            {'patch': '5.0下', 'date': '27/02/22', 'isPreview': True},
+        ]
+        _, gen_patches = fetch_fandom_upcoming_characters_and_patches(
+            broken_session, '4.8下', '27/01/13', existing_patches=existing_patches
+        )
+        self.assertEqual(
+            gen_patches,
+            [
+                {'patch': '5.0上', 'date': '27/02/01', 'isPreview': True},
+                {'patch': '5.0下', 'date': '27/02/22', 'isPreview': True},
+            ],
+        )
+
+        # _merge_patches 自動淘汰過期幽靈預覽 4.9上 / 4.9下
+        orig_with_ghosts = [
+            {'patch': '4.8上', 'date': '26/12/23'},
+            {'patch': '4.8下', 'date': '27/01/13'},
+            {'patch': '4.9上', 'date': '27/02/03', 'isPreview': True},
+            {'patch': '4.9下', 'date': '27/02/24', 'isPreview': True},
+        ]
+        incoming_patches = [
+            {'patch': '4.8上', 'date': '26/12/23'},
+            {'patch': '4.8下', 'date': '27/01/13'},
+            {'patch': '5.0上', 'date': '27/02/01', 'isPreview': True},
+            {'patch': '5.0下', 'date': '27/02/22', 'isPreview': True},
+        ]
+        merged_patches, added, _ = _merge_patches(orig_with_ghosts, incoming_patches)
+        patch_names = [p['patch'] for p in merged_patches]
+        self.assertNotIn('4.9上', patch_names)
+        self.assertNotIn('4.9下', patch_names)
+        self.assertIn('5.0上', patch_names)
+        self.assertIn('5.0下', patch_names)
+        self.assertEqual(added, ['5.0上', '5.0下'])
+
+    @patch('update_gist.fetch_starrailres_data')
+    def test_prunes_stale_preview_trailblazer_and_passes_integrity_gates(self, mock_starrailres):
+        mock_starrailres.return_value = ({}, {})
+        old_patches = [
+            {'patch': f'1.{i}上', 'date': f'23/0{i+1}/01'} for i in range(6)
+        ] + [
+            {'patch': '4.9上', 'date': '27/02/03', 'isPreview': True},
+        ]
+        new_patches = [
+            {'patch': f'1.{i}上', 'date': f'23/0{i+1}/01'} for i in range(6)
+        ] + [
+            {'patch': '5.0上', 'date': '27/02/01', 'isPreview': True},
+        ]
+        old_chars = [
+            {'cid': str(1000 + i), 'name': f'角色{i}', 'path': '毀滅', 'elem': '火', 'runs': ['1.0上']}
+            for i in range(10)
+        ] + [
+            {'cid': '', 'name': '開拓者', 'path': '毀滅', 'elem': '物理', 'runs': ['4.9上'], 'isPreview': True},
+            {'cid': '', 'name': '流螢•末光', 'path': 'Finality', 'elem': '火', 'runs': ['4.9上'], 'isPreview': True},
+        ]
+        mock_session = MagicMock()
+        mock_session.get.return_value.json.return_value = {
+            'query': {
+                'pages': {
+                    '77': {
+                        'title': 'Firefly • Afterflare',
+                        'revisions': [{'slots': {'main': {'*': '|zht = 流螢•末光\n|path = Finality\n|combatType = Fire\n|rarity = 5'}}}],
+                    }
+                }
+            }
+        }
+        incoming = [
+            {'en_name': 'Firefly • Afterflare', 'run': '5.0上', 'is_collab': False, 'is_preview': True},
+        ]
+        merged_chars, _, _, _ = _merge_characters(
+            old_chars,
+            incoming,
+            mock_session,
+            valid_patch_names={p['patch'] for p in new_patches},
+            prune_stale_previews=True,
+        )
+        names = [c['name'] for c in merged_chars]
+        self.assertNotIn('開拓者', names)
+        ff = next(c for c in merged_chars if c['name'] == '流螢•末光')
+        self.assertEqual(ff['path'], '終末')
+        self.assertEqual(ff['runs'], ['5.0上'])
+        # 通過五道防護門檻（門檻 1～5 全過）
+        validate_data_integrity(old_chars, old_patches, merged_chars, new_patches)
+
+
 if __name__ == '__main__':
     unittest.main()
 

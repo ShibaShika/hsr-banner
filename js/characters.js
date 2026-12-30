@@ -1,5 +1,5 @@
-// 更新日期: 2026/12/28
-const LAST_UPDATED = "2026/12/28";
+// 更新日期: 2026/12/30
+const LAST_UPDATED = "2026/12/30";
 
 const RAW_CHARACTERS = [
     {
@@ -530,7 +530,7 @@ const RAW_CHARACTERS = [
     {
         cid: "1406",
         name: "賽飛兒",
-        path: "同諧",
+        path: "虛無",
         elem: "量子",
         avatar: "",
         runs: [
@@ -789,56 +789,12 @@ const RAW_CHARACTERS = [
         cid: "1515",
         name: "耀嘉音",
         path: "同諧",
-        elem: "物理",
+        elem: "量子",
         avatar: "",
         runs: [
             "4.8上",
             "4.8下"
         ]
-    },
-    {
-        cid: "1516",
-        name: "艾蓮•喬",
-        path: "巡獵",
-        elem: "冰",
-        avatar: "",
-        runs: [
-            "4.8上",
-            "4.8下"
-        ]
-    },
-    {
-        cid: "",
-        name: "流螢•末光",
-        path: "Finality",
-        elem: "火",
-        avatar: "",
-        runs: [
-            "4.9上"
-        ],
-        isPreview: true
-    },
-    {
-        cid: "",
-        name: "失鄉客",
-        path: "同諧",
-        elem: "物理",
-        avatar: "",
-        runs: [
-            "4.9上"
-        ],
-        isPreview: true
-    },
-    {
-        cid: "",
-        name: "開拓者",
-        path: "毀滅",
-        elem: "物理",
-        avatar: "",
-        runs: [
-            "4.9上"
-        ],
-        isPreview: true
     },
     {
         cid: "1514",
@@ -850,5 +806,27 @@ const RAW_CHARACTERS = [
             "4.8上",
             "4.8下"
         ]
+    },
+    {
+        cid: "",
+        name: "流螢•末光",
+        path: "終末",
+        elem: "火",
+        avatar: "",
+        runs: [
+            "5.0上"
+        ],
+        isPreview: true
+    },
+    {
+        cid: "",
+        name: "失鄉客",
+        path: "同諧",
+        elem: "物理",
+        avatar: "",
+        runs: [
+            "5.0上"
+        ],
+        isPreview: true
     }
 ];

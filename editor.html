@@ -375,7 +375,7 @@
 
         function getDynamicOptions(type) {
             const baseList = type === 'path'
-                ? (typeof PATH_ORDER !== 'undefined' ? PATH_ORDER : ["毀滅", "巡獵", "智識", "同諧", "虛無", "存護", "豐饒", "記憶", "歡愉"])
+                ? (typeof PATH_ORDER !== 'undefined' ? PATH_ORDER : ["毀滅", "巡獵", "智識", "同諧", "虛無", "存護", "豐饒", "記憶", "歡愉", "終末"])
                 : (typeof ELEM_ORDER !== 'undefined' ? ELEM_ORDER : ["物理", "火", "冰", "雷", "風", "量子", "虛數", "未知"]);
             const set = new Set(baseList);
             charsData.forEach(char => {
